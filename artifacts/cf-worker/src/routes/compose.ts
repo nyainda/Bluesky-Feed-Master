@@ -3,6 +3,7 @@ import { asc, desc, eq } from "drizzle-orm";
 import { createDb, followerSnapshotsTable, scheduledPostsTable } from "../db";
 import type { Env } from "../index";
 import { syndicatePost } from "../lib/syndication";
+import { getAuthenticatedAgent } from "../lib/bsky-session";
 
 const route = new Hono<{ Bindings: Env }>();
 
@@ -150,109 +151,121 @@ route.post("/bluesky/compose", async (c) => {
     return c.json({ error: "BLUESKY_HANDLE and BLUESKY_APP_PASSWORD required" }, 400);
   }
 
-  let body: { text?: string; threadPosts?: string[]; replyTo?: { uri: string; cid: string } } = {};
-  try { body = await c.req.json(); } catch {
+  let body: {
+    text?: string;
+    threadPosts?: string[];
+    threadParts?: string[];
+    replyTo?: { uri: string; cid: string };
+    langs?: string[];
+    quote?: { uri: string; cid: string };
+    images?: Array<{ dataBase64: string; mimeType?: string; alt?: string }>;
+  } = {};
+  try {
+    body = await c.req.json();
+  } catch {
     return c.json({ error: "Invalid JSON body" }, 400);
   }
 
   if (!body.text?.trim()) return c.json({ error: "text is required" }, 400);
 
   try {
-    const { AtpAgent, RichText } = await import("@atproto/api");
-    const agent = new AtpAgent({ service: "https://bsky.social" });
-    await agent.login({ identifier: c.env.BLUESKY_HANDLE, password: c.env.BLUESKY_APP_PASSWORD });
+    const { RichText } = await import("@atproto/api");
+    const agent = await getAuthenticatedAgent(c.env);
 
-    const posts = body.threadPosts && body.threadPosts.length > 0
-      ? [body.text, ...body.threadPosts]
-      : [body.text];
+    const extraParts = Array.isArray(body.threadParts) && body.threadParts.length > 0
+      ? body.threadParts.filter((t) => typeof t === "string" && t.trim().length > 0)
+      : Array.isArray(body.threadPosts) && body.threadPosts.length > 0
+        ? body.threadPosts.filter((t) => typeof t === "string" && t.trim().length > 0)
+        : [];
+
+    const posts = extraParts.length > 0 ? [body.text, ...extraParts] : [body.text];
+    const langs = Array.isArray(body.langs) && body.langs.length > 0 ? body.langs.slice(0, 3) : undefined;
+
+    // Upload images (max 4) for the lead post if provided
+    let firstPostEmbed: Record<string, unknown> | undefined;
+    const uploadedImages: Array<{ image: unknown; alt: string }> = [];
+
+    if (Array.isArray(body.images) && body.images.length > 0) {
+      for (const img of body.images.slice(0, 4)) {
+        if (!img?.dataBase64) continue;
+        const cleanB64 = img.dataBase64.replace(/^data:[^;]+;base64,/, "");
+        const binaryStr = atob(cleanB64);
+        const bytes = new Uint8Array(binaryStr.length);
+        for (let i = 0; i < binaryStr.length; i++) {
+          bytes[i] = binaryStr.charCodeAt(i);
+        }
+        const blobRes = await agent.uploadBlob(bytes, {
+          encoding: img.mimeType || "image/jpeg",
+        });
+        uploadedImages.push({
+          image: blobRes.data.blob,
+          alt: (img.alt ?? "").slice(0, 2000),
+        });
+      }
+    }
+
+    const validQuote = body.quote?.uri && body.quote?.cid ? { uri: body.quote.uri, cid: body.quote.cid } : undefined;
+    if (uploadedImages.length > 0 && validQuote) {
+      firstPostEmbed = {
+        $type: "app.bsky.embed.recordWithMedia",
+        record: { $type: "app.bsky.embed.record", record: validQuote },
+        media: { $type: "app.bsky.embed.images", images: uploadedImages },
+      };
+    } else if (uploadedImages.length > 0) {
+      firstPostEmbed = {
+        $type: "app.bsky.embed.images",
+        images: uploadedImages,
+      };
+    } else if (validQuote) {
+      firstPostEmbed = {
+        $type: "app.bsky.embed.record",
+        record: validQuote,
+      };
+    }
 
     let replyRef: { root: { uri: string; cid: string }; parent: { uri: string; cid: string } } | undefined;
     let rootRef: { uri: string; cid: string } | undefined;
+    const uris: string[] = [];
 
-    // If replying to an existing post, seed the reply chain from it
-    if (body.replyTo) {
+    if (body.replyTo?.uri && body.replyTo?.cid) {
       replyRef = { root: body.replyTo, parent: body.replyTo };
     }
 
-    for (const text of posts) {
+    for (let idx = 0; idx < posts.length; idx++) {
+      const text = posts[idx];
       const rt = new RichText({ text });
       await rt.detectFacets(agent);
       const result = await agent.post({
         text: rt.text,
         facets: rt.facets,
         reply: replyRef,
+        langs,
+        ...(idx === 0 && firstPostEmbed ? { embed: firstPostEmbed as never } : {}),
       });
+      uris.push(result.uri);
       if (!rootRef) rootRef = { uri: result.uri, cid: result.cid };
       replyRef = { root: rootRef, parent: { uri: result.uri, cid: result.cid } };
     }
 
-    // Auto-syndicate to enabled platforms (fire-and-forget — don't block compose response)
     if (rootRef?.uri) {
       const firstText = posts[0] ?? "";
-      syndicatePost(c.env, rootRef.uri, firstText).catch((err) =>
-        console.error("[compose] syndication failed:", err),
+      c.executionCtx.waitUntil(
+        syndicatePost(c.env, rootRef.uri, firstText).catch((err) =>
+          console.error("[compose] syndication failed:", err),
+        ),
       );
     }
 
-    return c.json({ success: true, uri: rootRef?.uri });
+    return c.json({
+      success: true,
+      uri: rootRef?.uri ?? null,
+      cid: rootRef?.cid ?? null,
+      uris,
+    });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     console.error("compose failed:", err);
     return c.json({ error: "Failed to post", message }, 500);
-  }
-});
-
-// POST /api/bluesky/like  — like a post as the publisher account
-route.post("/bluesky/like", async (c) => {
-  if (!c.env.BLUESKY_HANDLE || !c.env.BLUESKY_APP_PASSWORD) {
-    return c.json({ error: "Bluesky credentials not configured" }, 400);
-  }
-  let uri: string, cid: string;
-  try {
-    const body = await c.req.json<{ uri: string; cid: string }>();
-    uri = body.uri;
-    cid = body.cid;
-    if (!uri || !cid) throw new Error("missing fields");
-  } catch {
-    return c.json({ error: "Body must be JSON with uri and cid" }, 400);
-  }
-  try {
-    const { AtpAgent } = await import("@atproto/api");
-    const agent = new AtpAgent({ service: "https://bsky.social" });
-    await agent.login({ identifier: c.env.BLUESKY_HANDLE, password: c.env.BLUESKY_APP_PASSWORD });
-    await agent.like(uri, cid);
-    return c.json({ ok: true });
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    console.error("[like] failed:", err);
-    return c.json({ error: "Failed to like post", message }, 500);
-  }
-});
-
-// POST /api/bluesky/repost  — repost a post as the publisher account
-route.post("/bluesky/repost", async (c) => {
-  if (!c.env.BLUESKY_HANDLE || !c.env.BLUESKY_APP_PASSWORD) {
-    return c.json({ error: "Bluesky credentials not configured" }, 400);
-  }
-  let uri: string, cid: string;
-  try {
-    const body = await c.req.json<{ uri: string; cid: string }>();
-    uri = body.uri;
-    cid = body.cid;
-    if (!uri || !cid) throw new Error("missing fields");
-  } catch {
-    return c.json({ error: "Body must be JSON with uri and cid" }, 400);
-  }
-  try {
-    const { AtpAgent } = await import("@atproto/api");
-    const agent = new AtpAgent({ service: "https://bsky.social" });
-    await agent.login({ identifier: c.env.BLUESKY_HANDLE, password: c.env.BLUESKY_APP_PASSWORD });
-    await agent.repost(uri, cid);
-    return c.json({ ok: true });
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    console.error("[repost] failed:", err);
-    return c.json({ error: "Failed to repost", message }, 500);
   }
 });
 

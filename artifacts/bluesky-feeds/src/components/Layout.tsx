@@ -1,337 +1,489 @@
-import { useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useLocation } from "wouter";
-import {
-  LayoutDashboard, Rss, FileText, Settings, Wifi, WifiOff,
-  BarChart3, Users2, Menu, ChevronRight, PenLine, Bell, Globe,
-  Sun, Moon, Monitor,
-} from "lucide-react";
-import { useGetFirehoseStatus, useGetStatsOverview, useGetBlueskyProfile, customFetch } from "@workspace/api-client-react";
-import { useQuery } from "@tanstack/react-query";
-import { cn } from "@/lib/utils";
-import { motion, AnimatePresence } from "framer-motion";
-import { Sheet, SheetContent, SheetTrigger } from "@/components/ui/sheet";
 import { useTheme } from "next-themes";
+import {
+  getGetStatsPulseQueryKey,
+  getListFeedsQueryKey,
+  useGetStatsPulse,
+  useListFeeds,
+} from "@workspace/api-client-react";
+import {
+  Activity,
+  BarChart3,
+  Bell,
+  Compass,
+  Cpu,
+  Database,
+  FileText,
+  Flame,
+  LayoutDashboard,
+  Menu,
+  Moon,
+  PenSquare,
+  Radio,
+  Search,
+  Settings,
+  Share2,
+  Sliders,
+  Sparkles,
+  Sun,
+  Users,
+  X,
+} from "lucide-react";
+import { Button } from "@/components/ui/button";
+import {
+  CommandDialog,
+  CommandEmpty,
+  CommandGroup,
+  CommandInput,
+  CommandItem,
+  CommandList,
+  CommandSeparator,
+} from "@/components/ui/command";
+import { cn } from "@/lib/utils";
+import { formatCompact, timeAgo } from "@/lib/format";
 
-const navItems = [
-  { href: "/", label: "Dashboard", icon: LayoutDashboard },
-  { href: "/feeds", label: "Feeds", icon: Rss },
-  { href: "/compose", label: "Compose", icon: PenLine },
-  { href: "/notifications", label: "Notifications", icon: Bell },
-  { href: "/analytics", label: "Analytics", icon: BarChart3 },
-  { href: "/audience", label: "Audience", icon: Users2 },
-  { href: "/posts", label: "Posts", icon: FileText },
-  { href: "/reach", label: "Global Reach", icon: Globe },
-  { href: "/settings", label: "Settings", icon: Settings },
-];
-
-function useUnreadCount() {
-  const { data } = useQuery<{ count: number }>({
-    queryKey: ["notifications-unread"],
-    queryFn: () => customFetch<{ count: number }>("/api/bluesky/notifications/unread-count"),
-    refetchInterval: 60_000,
-    staleTime: 30_000,
-    retry: false,
-  });
-  return data?.count ?? 0;
+interface NavItem {
+  label: string;
+  href: string;
+  icon: typeof LayoutDashboard;
+  badge?: number;
 }
 
-function ThemeToggle({ compact = false }: { compact?: boolean }) {
+export default function Layout({ children }: { children: ReactNode }) {
+  const [location, navigate] = useLocation();
   const { theme, setTheme } = useTheme();
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const [cmdOpen, setCmdOpen] = useState(false);
 
-  const options = [
-    { value: "light", icon: Sun, label: "Light" },
-    { value: "system", icon: Monitor, label: "System" },
-    { value: "dark", icon: Moon, label: "Dark" },
-  ] as const;
+  // Single consolidated 60-second pulse poll replaces multiple redundant polling timers
+  const { data: pulse } = useGetStatsPulse({
+    query: {
+      queryKey: getGetStatsPulseQueryKey(),
+      refetchInterval: 60_000,
+      staleTime: 45_000,
+    },
+  });
 
-  if (compact) {
-    const next = theme === "light" ? "dark" : theme === "dark" ? "system" : "light";
-    const CurrentIcon = theme === "light" ? Sun : theme === "dark" ? Moon : Monitor;
-    return (
-      <button
-        onClick={() => setTheme(next)}
-        className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted/60 transition-colors"
-        title={`Theme: ${theme}`}
-      >
-        <CurrentIcon className="w-4 h-4" />
-      </button>
-    );
-  }
+  const { data: feeds } = useListFeeds({
+    query: { queryKey: getListFeedsQueryKey(), staleTime: 60_000 },
+  });
 
-  return (
-    <div className="flex items-center gap-0.5 p-1 bg-sidebar-accent/60 rounded-lg border border-sidebar-border/50">
-      {options.map(({ value, icon: Icon, label }) => (
-        <button
-          key={value}
-          onClick={() => setTheme(value)}
-          title={label}
-          className={cn(
-            "flex items-center justify-center w-7 h-6 rounded-md transition-all duration-150",
-            theme === value
-              ? "bg-sidebar-primary/90 text-white shadow-sm"
-              : "text-sidebar-foreground/40 hover:text-sidebar-foreground/70",
-          )}
+  useEffect(() => {
+    const down = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setCmdOpen((open) => !open);
+      }
+    };
+    window.addEventListener("keydown", down);
+    return () => window.removeEventListener("keydown", down);
+  }, []);
+
+  const unreadCount = pulse?.unreadCount ?? 0;
+  const cronHealthy = pulse?.cron?.isHealthy ?? false;
+  const jetstreamActive = pulse?.cron?.active ?? false;
+  const readPct = pulse?.budget?.readPct ?? 0;
+  const writePct = pulse?.budget?.writePct ?? 0;
+  const rowsReadToday = pulse?.budget?.rowsRead ?? 0;
+  const rowsWrittenToday = pulse?.budget?.rowsWritten ?? 0;
+
+  const navGroups = useMemo(
+    () => [
+      {
+        title: "Overview",
+        items: [
+          { label: "Command Center", href: "/", icon: LayoutDashboard },
+          { label: "Analytics", href: "/analytics", icon: BarChart3 },
+          { label: "Post Stream", href: "/posts", icon: FileText },
+        ] as NavItem[],
+      },
+      {
+        title: "Algorithms",
+        items: [
+          { label: "Feed Studio", href: "/feeds", icon: Sliders, badge: feeds?.length },
+        ] as NavItem[],
+      },
+      {
+        title: "Publishing & Growth",
+        items: [
+          { label: "Compose & Queue", href: "/compose", icon: PenSquare },
+          { label: "Audience & Packs", href: "/audience", icon: Users },
+          { label: "Notifications", href: "/notifications", icon: Bell, badge: unreadCount },
+          { label: "Reach & Amplify", href: "/reach", icon: Share2 },
+        ] as NavItem[],
+      },
+      {
+        title: "Infrastructure",
+        items: [{ label: "Settings & MCP", href: "/settings", icon: Settings }] as NavItem[],
+      },
+    ],
+    [feeds?.length, unreadCount],
+  );
+
+  const isActive = (href: string) =>
+    href === "/" ? location === "/" : location === href || location.startsWith(`${href}/`);
+
+  const budgetColor =
+    readPct >= 85 || writePct >= 85
+      ? "bg-rose-500"
+      : readPct >= 55 || writePct >= 55
+        ? "bg-amber-500"
+        : "bg-emerald-500";
+
+  const sidebarContent = (
+    <div className="flex h-full flex-col">
+      {/* Brand header */}
+      <div className="flex items-center justify-between border-b border-border/60 px-4 py-4">
+        <Link href="/" onClick={() => setMobileOpen(false)} className="flex items-center gap-2.5">
+          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-sky-500 via-blue-600 to-indigo-600 text-white shadow-md shadow-blue-500/20">
+            <Flame className="h-5 w-5" />
+          </div>
+          <div className="leading-tight">
+            <div className="flex items-center gap-1.5 font-display text-sm font-bold tracking-tight">
+              FeedForge
+              <span className="rounded bg-primary/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-primary">
+                V2
+              </span>
+            </div>
+            <p className="text-[11px] text-muted-foreground">ATProto Studio</p>
+          </div>
+        </Link>
+        <Button
+          variant="ghost"
+          size="icon"
+          className="lg:hidden"
+          onClick={() => setMobileOpen(false)}
+          aria-label="Close navigation"
         >
-          <Icon className="w-3 h-3" />
-        </button>
-      ))}
-    </div>
-  );
-}
+          <X className="h-4 w-4" />
+        </Button>
+      </div>
 
-function FirehoseIndicator() {
-  const { data: firehose } = useGetFirehoseStatus({
-    query: { refetchInterval: 5000, queryKey: ["firehose-status-layout"] },
-  });
-  const { data: overview } = useGetStatsOverview({
-    query: { refetchInterval: 10000, queryKey: ["overview-layout"] },
-  });
-
-  return (
-    <div className="px-3 pb-3 space-y-2">
-      <ThemeToggle />
-      <div className="rounded-lg bg-sidebar-accent px-3 py-2.5 space-y-2">
-        <div className="flex items-center gap-2">
-          <div className="relative flex-shrink-0">
-            {firehose?.connected ? (
-              <>
-                <Wifi className="w-3.5 h-3.5 text-emerald-400" />
-                <span className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-              </>
-            ) : (firehose as { mode?: string } | undefined)?.mode === "cron" ? (
-              <Wifi className="w-3.5 h-3.5 text-blue-400" />
-            ) : (
-              <WifiOff className="w-3.5 h-3.5 text-red-400" />
-            )}
-          </div>
-          <span className={cn(
-            "text-xs font-medium tracking-tight",
-            firehose?.connected
-              ? "text-emerald-400"
-              : (firehose as { mode?: string } | undefined)?.mode === "cron"
-              ? "text-blue-400"
-              : "text-red-400",
-          )}>
-            {firehose?.connected
-              ? "Firehose Live"
-              : (firehose as { mode?: string } | undefined)?.mode === "cron"
-              ? "Cron Indexing"
-              : "Offline"}
-          </span>
-          <span className="text-sidebar-foreground/30 text-[10px] ml-auto tabular-nums">
-            {firehose?.reconnectCount ?? 0} rc
-          </span>
-        </div>
-        <div className="grid grid-cols-2 gap-1.5 pt-0.5">
-          <div className="bg-sidebar-border/40 rounded-md px-2 py-1.5">
-            <div className="text-sidebar-foreground/40 text-[9px] uppercase tracking-widest mb-0.5">Indexed</div>
-            <div className="text-sidebar-foreground text-xs font-semibold tabular-nums">
-              {(firehose?.postsIndexedTotal ?? 0).toLocaleString()}
+      {/* Navigation groups */}
+      <nav className="flex-1 space-y-5 overflow-y-auto px-3 py-4">
+        {navGroups.map((group) => (
+          <div key={group.title} className="space-y-1">
+            <div className="px-2.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/80">
+              {group.title}
             </div>
-          </div>
-          <div className="bg-sidebar-border/40 rounded-md px-2 py-1.5">
-            <div className="text-sidebar-foreground/40 text-[9px] uppercase tracking-widest mb-0.5">24h</div>
-            <div className="text-sidebar-foreground text-xs font-semibold tabular-nums">
-              {(overview?.postsLast24h ?? 0).toLocaleString()}
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-function ProfileCard() {
-  const { data: profile } = useGetBlueskyProfile({
-    query: { retry: false, queryKey: ["profile-layout"] },
-  });
-  if (!profile) return (
-    <div className="px-3 py-3 border-b border-sidebar-border">
-      <div className="h-10 rounded-lg bg-sidebar-accent animate-pulse" />
-    </div>
-  );
-  return (
-    <div className="px-3 py-3 border-b border-sidebar-border">
-      <a
-        href={`https://bsky.app/profile/${profile.handle}`}
-        target="_blank"
-        rel="noreferrer"
-        className="flex items-center gap-2.5 group"
-      >
-        {profile.avatar ? (
-          <img src={profile.avatar} alt={profile.handle} className="w-8 h-8 rounded-full flex-shrink-0 ring-1 ring-white/10" />
-        ) : (
-          <div className="w-8 h-8 rounded-full bg-sidebar-primary flex-shrink-0 flex items-center justify-center text-white text-xs font-bold">
-            {(profile.displayName || profile.handle)[0].toUpperCase()}
-          </div>
-        )}
-        <div className="min-w-0 flex-1">
-          <div className="text-sidebar-foreground text-xs font-semibold truncate leading-tight">{profile.displayName || profile.handle}</div>
-          <div className="text-sidebar-foreground/40 text-[10px] truncate">@{profile.handle}</div>
-        </div>
-        <ChevronRight className="w-3 h-3 text-sidebar-foreground/20 group-hover:text-sidebar-foreground/50 transition-colors flex-shrink-0" />
-      </a>
-      <div className="flex gap-0 mt-2.5 divide-x divide-sidebar-border">
-        {[
-          { label: "followers", value: profile.followersCount },
-          { label: "following", value: profile.followsCount },
-          { label: "posts", value: profile.postsCount },
-        ].map(({ label, value }) => (
-          <div key={label} className="flex-1 text-center py-0.5 first:pl-0 last:pr-0 px-1">
-            <div className="text-sidebar-foreground text-xs font-bold tabular-nums">{value.toLocaleString()}</div>
-            <div className="text-sidebar-foreground/35 text-[9px] tracking-wide">{label}</div>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function NavContent({ onNavClick }: { onNavClick?: () => void }) {
-  const [location] = useLocation();
-  const unread = useUnreadCount();
-
-  return (
-    <>
-      <div className="px-3 pt-4 pb-2">
-        <div className="flex items-center gap-2.5 px-1">
-          <div className="w-7 h-7 rounded-lg bg-sidebar-primary flex items-center justify-center shadow-lg shadow-sidebar-primary/20 flex-shrink-0">
-            <Rss className="w-3.5 h-3.5 text-white" />
-          </div>
-          <div>
-            <div className="text-sidebar-foreground font-bold text-sm leading-none tracking-tight">FeedForge</div>
-            <div className="text-sidebar-foreground/30 text-[9px] tracking-widest uppercase mt-0.5">Bluesky Tools</div>
-          </div>
-        </div>
-      </div>
-
-      <ProfileCard />
-
-      <nav className="flex-1 px-2 py-3 space-y-px overflow-y-auto scrollbar-thin">
-        {navItems.map(({ href, label, icon: Icon }) => {
-          const active = href === "/" ? location === "/" : location.startsWith(href);
-          const isNotifications = href === "/notifications";
-          return (
-            <Link key={href} href={href} onClick={onNavClick}>
-              <div
-                className={cn(
-                  "flex items-center gap-2.5 px-3 py-2 rounded-lg text-xs font-medium cursor-pointer transition-all duration-150",
-                  active
-                    ? "bg-sidebar-primary text-white shadow-sm"
-                    : "text-sidebar-foreground/55 hover:text-sidebar-foreground hover:bg-sidebar-accent",
-                )}
-              >
-                <div className="relative flex-shrink-0">
-                  <Icon className="w-3.5 h-3.5" />
-                  {isNotifications && unread > 0 && (
-                    <span className={cn(
-                      "absolute -top-1.5 -right-1.5 min-w-[14px] h-3.5 rounded-full text-[9px] font-bold flex items-center justify-center px-0.5 tabular-nums",
-                      active ? "bg-white text-sidebar-primary" : "bg-primary text-white",
-                    )}>
-                      {unread > 99 ? "99+" : unread}
+            {group.items.map((item) => {
+              const Icon = item.icon;
+              const active = isActive(item.href);
+              return (
+                <Link
+                  key={item.href}
+                  href={item.href}
+                  onClick={() => setMobileOpen(false)}
+                  className={cn(
+                    "group flex items-center justify-between rounded-lg px-2.5 py-2 text-sm font-medium transition-colors",
+                    active
+                      ? "bg-primary/12 text-primary"
+                      : "text-muted-foreground hover:bg-muted/70 hover:text-foreground",
+                  )}
+                >
+                  <span className="flex items-center gap-2.5">
+                    <Icon
+                      className={cn(
+                        "h-4 w-4 transition-colors",
+                        active ? "text-primary" : "text-muted-foreground group-hover:text-foreground",
+                      )}
+                    />
+                    {item.label}
+                  </span>
+                  {item.badge !== undefined && item.badge > 0 && (
+                    <span
+                      className={cn(
+                        "rounded-full px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums",
+                        item.href === "/notifications"
+                          ? "bg-primary text-primary-foreground"
+                          : "bg-muted text-muted-foreground",
+                      )}
+                    >
+                      {item.badge > 99 ? "99+" : item.badge}
                     </span>
                   )}
-                </div>
-                <span>{label}</span>
-                {active && <div className="ml-auto w-1 h-1 rounded-full bg-white/50" />}
+                </Link>
+              );
+            })}
+          </div>
+        ))}
+
+        {/* Quick feed jump list */}
+        {feeds && feeds.length > 0 && (
+          <div className="space-y-1 border-t border-border/50 pt-4">
+            <div className="px-2.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/80">
+              Active Feeds
+            </div>
+            <div className="space-y-0.5">
+              {feeds.slice(0, 6).map((feed) => {
+                const href = `/feeds/${feed.id}`;
+                const active = location === href;
+                return (
+                  <Link
+                    key={feed.id}
+                    href={href}
+                    onClick={() => setMobileOpen(false)}
+                    className={cn(
+                      "flex items-center justify-between rounded-md px-2.5 py-1.5 text-xs transition-colors",
+                      active
+                        ? "bg-accent font-medium text-accent-foreground"
+                        : "text-muted-foreground hover:bg-muted/60 hover:text-foreground",
+                    )}
+                  >
+                    <span className="flex items-center gap-2 truncate">
+                      <span
+                        className={cn(
+                          "h-1.5 w-1.5 shrink-0 rounded-full",
+                          feed.isActive ? "bg-emerald-500" : "bg-muted-foreground/40",
+                        )}
+                      />
+                      <span className="truncate">{feed.displayName}</span>
+                    </span>
+                    <span className="font-mono text-[10px] text-muted-foreground tabular-nums">
+                      {formatCompact(feed.postCount)}
+                    </span>
+                  </Link>
+                );
+              })}
+            </div>
+          </div>
+        )}
+      </nav>
+
+      {/* D1 Budget + Cron status card in sidebar footer */}
+      <div className="border-t border-border/60 p-3">
+        <Link
+          href="/settings"
+          onClick={() => setMobileOpen(false)}
+          className="block rounded-xl border border-border/70 bg-muted/40 p-3 transition-colors hover:border-primary/40 hover:bg-muted/70"
+        >
+          <div className="mb-2 flex items-center justify-between text-xs">
+            <span className="flex items-center gap-1.5 font-medium text-foreground">
+              <Database className="h-3.5 w-3.5 text-primary" />
+              D1 Daily Guard
+            </span>
+            <span
+              className={cn(
+                "flex items-center gap-1 font-mono text-[10px] font-medium",
+                cronHealthy && jetstreamActive ? "text-emerald-500" : "text-amber-500",
+              )}
+            >
+              <span
+                className={cn(
+                  "h-1.5 w-1.5 rounded-full",
+                  cronHealthy && jetstreamActive ? "bg-emerald-500 animate-pulse" : "bg-amber-500",
+                )}
+              />
+              {cronHealthy ? "Live" : "Idle"}
+            </span>
+          </div>
+          <div className="space-y-1.5">
+            <div>
+              <div className="mb-1 flex justify-between font-mono text-[10px] text-muted-foreground tabular-nums">
+                <span>Reads: {formatCompact(rowsReadToday)} / 5M</span>
+                <span>{readPct}%</span>
               </div>
+              <div className="h-1.5 w-full overflow-hidden rounded-full bg-border">
+                <div
+                  className={cn("h-full transition-all", budgetColor)}
+                  style={{ width: `${Math.max(2, Math.min(100, readPct))}%` }}
+                />
+              </div>
+            </div>
+            <div className="flex items-center justify-between font-mono text-[10px] text-muted-foreground tabular-nums">
+              <span>Writes: {formatCompact(rowsWrittenToday)} / 100K</span>
+              <span>{writePct}%</span>
+            </div>
+          </div>
+        </Link>
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen bg-background text-foreground flex">
+      {/* Desktop Rail */}
+      <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 border-r border-border/70 bg-card/80 backdrop-blur-xl z-30">
+        {sidebarContent}
+      </aside>
+
+      {/* Mobile Drawer */}
+      {mobileOpen && (
+        <div className="fixed inset-0 z-50 flex lg:hidden">
+          <div
+            className="fixed inset-0 bg-black/50 backdrop-blur-xs"
+            onClick={() => setMobileOpen(false)}
+          />
+          <aside className="relative z-10 w-72 max-w-[85vw] bg-card border-r border-border shadow-2xl">
+            {sidebarContent}
+          </aside>
+        </div>
+      )}
+
+      {/* Main Content Area */}
+      <div className="flex flex-1 flex-col lg:pl-64 min-w-0">
+        {/* Top Command Header */}
+        <header className="sticky top-0 z-20 flex h-14 items-center justify-between gap-3 border-b border-border/70 bg-background/85 px-4 backdrop-blur-md sm:px-6">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Button
+              variant="ghost"
+              size="icon"
+              className="lg:hidden shrink-0"
+              onClick={() => setMobileOpen(true)}
+              aria-label="Open menu"
+            >
+              <Menu className="h-5 w-5" />
+            </Button>
+            <Button
+              variant="outline"
+              onClick={() => setCmdOpen(true)}
+              className="h-9 w-full max-w-xs justify-between gap-3 border-border/80 bg-card/70 px-3 text-xs text-muted-foreground hover:text-foreground"
+            >
+              <span className="flex items-center gap-2 truncate">
+                <Search className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">Search feeds, pages, tools...</span>
+              </span>
+              <kbd className="hidden sm:inline-flex items-center rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[10px]">
+                Ctrl K
+              </kbd>
+            </Button>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {/* Live Cron Tick Pill */}
+            <Link
+              href="/settings"
+              className="hidden md:flex items-center gap-2 rounded-full border border-border/80 bg-card px-3 py-1 text-xs text-muted-foreground hover:border-primary/40 hover:text-foreground transition-colors"
+              title={
+                pulse?.cron?.lastCronTick
+                  ? `Last slot: ${pulse.cron.lastSlot ?? "unknown"} (${timeAgo(pulse.cron.lastCronTick)})`
+                  : "Cron health & budget"
+              }
+            >
+              <Radio
+                className={cn(
+                  "h-3.5 w-3.5",
+                  cronHealthy ? "text-emerald-500" : "text-amber-500",
+                )}
+              />
+              <span className="font-mono text-[11px] tabular-nums">
+                {pulse?.cron?.lastCronTick ? timeAgo(pulse.cron.lastCronTick) : "Cron idle"}
+              </span>
+            </Link>
+
+            <Button
+              variant="outline"
+              size="icon"
+              className="h-9 w-9"
+              onClick={() => setTheme(theme === "dark" ? "light" : "dark")}
+              aria-label="Toggle color theme"
+            >
+              <Sun className="h-4 w-4 rotate-0 scale-100 transition-all dark:-rotate-90 dark:scale-0" />
+              <Moon className="absolute h-4 w-4 rotate-90 scale-0 transition-all dark:rotate-0 dark:scale-100" />
+            </Button>
+
+            <Button size="sm" asChild className="h-9 gap-1.5 shadow-sm">
+              <Link href="/compose">
+                <PenSquare className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Compose</span>
+              </Link>
+            </Button>
+          </div>
+        </header>
+
+        {/* Page body */}
+        <main className="flex-1 px-4 py-6 sm:px-6 lg:px-8 pb-24 lg:pb-10 max-w-7xl w-full mx-auto">
+          {children}
+        </main>
+      </div>
+
+      {/* Mobile Bottom Dock */}
+      <nav className="fixed bottom-0 inset-x-0 z-20 flex items-center justify-around border-t border-border bg-card/95 backdrop-blur-lg py-1.5 lg:hidden">
+        {[
+          { label: "Home", href: "/", icon: LayoutDashboard },
+          { label: "Feeds", href: "/feeds", icon: Sliders },
+          { label: "Compose", href: "/compose", icon: PenSquare },
+          { label: "Audience", href: "/audience", icon: Users },
+          { label: "Settings", href: "/settings", icon: Cpu },
+        ].map((tab) => {
+          const Icon = tab.icon;
+          const active = isActive(tab.href);
+          return (
+            <Link
+              key={tab.href}
+              href={tab.href}
+              className={cn(
+                "flex flex-col items-center gap-0.5 px-2.5 py-1 text-[10px] font-medium",
+                active ? "text-primary" : "text-muted-foreground",
+              )}
+            >
+              <Icon className="h-4 w-4" />
+              {tab.label}
             </Link>
           );
         })}
       </nav>
 
-      <div className="border-t border-sidebar-border pt-2">
-        <FirehoseIndicator />
-      </div>
-    </>
-  );
-}
-
-function BottomNav() {
-  const [location] = useLocation();
-  const unread = useUnreadCount();
-  const mainItems = navItems.slice(0, 5);
-  return (
-    <nav className="fixed bottom-0 left-0 right-0 z-50 bg-background/95 backdrop-blur-md border-t border-border md:hidden safe-area-pb">
-      <div className="flex items-stretch h-14">
-        {mainItems.map(({ href, label, icon: Icon }) => {
-          const active = href === "/" ? location === "/" : location.startsWith(href);
-          const isNotifications = href === "/notifications";
-          return (
-            <Link key={href} href={href} className="flex-1">
-              <div className={cn(
-                "flex flex-col items-center justify-center h-full gap-0.5 transition-colors relative",
-                active ? "text-primary" : "text-muted-foreground",
-              )}>
-                <div className="relative">
-                  <Icon className="w-5 h-5" />
-                  {isNotifications && unread > 0 && (
-                    <span className="absolute -top-1 -right-1.5 min-w-[14px] h-3.5 rounded-full bg-primary text-white text-[9px] font-bold flex items-center justify-center px-0.5 tabular-nums">
-                      {unread > 99 ? "99+" : unread}
+      {/* Global Command Palette (Ctrl/Cmd + K) */}
+      <CommandDialog open={cmdOpen} onOpenChange={setCmdOpen}>
+        <CommandInput placeholder="Jump to feed, page, or action..." />
+        <CommandList>
+          <CommandEmpty>No matches found.</CommandEmpty>
+          <CommandGroup heading="Workspace">
+            <CommandItem onSelect={() => { setCmdOpen(false); navigate("/"); }}>
+              <LayoutDashboard className="mr-2 h-4 w-4" />
+              Command Center
+            </CommandItem>
+            <CommandItem onSelect={() => { setCmdOpen(false); navigate("/feeds"); }}>
+              <Sliders className="mr-2 h-4 w-4" />
+              Feed Studio
+            </CommandItem>
+            <CommandItem onSelect={() => { setCmdOpen(false); navigate("/compose"); }}>
+              <PenSquare className="mr-2 h-4 w-4" />
+              Compose Post / Thread
+            </CommandItem>
+            <CommandItem onSelect={() => { setCmdOpen(false); navigate("/audience"); }}>
+              <Compass className="mr-2 h-4 w-4" />
+              Audience &amp; Starter Packs
+            </CommandItem>
+            <CommandItem onSelect={() => { setCmdOpen(false); navigate("/analytics"); }}>
+              <Activity className="mr-2 h-4 w-4" />
+              Analytics &amp; D1 Telemetry
+            </CommandItem>
+            <CommandItem onSelect={() => { setCmdOpen(false); navigate("/posts"); }}>
+              <FileText className="mr-2 h-4 w-4" />
+              Post Stream Explorer
+            </CommandItem>
+            <CommandItem onSelect={() => { setCmdOpen(false); navigate("/settings"); }}>
+              <Sparkles className="mr-2 h-4 w-4" />
+              MCP Server &amp; Settings
+            </CommandItem>
+          </CommandGroup>
+          {feeds && feeds.length > 0 && (
+            <>
+              <CommandSeparator />
+              <CommandGroup heading="Custom Feeds">
+                {feeds.map((f) => (
+                  <CommandItem
+                    key={f.id}
+                    onSelect={() => {
+                      setCmdOpen(false);
+                      navigate(`/feeds/${f.id}`);
+                    }}
+                  >
+                    <Flame className="mr-2 h-4 w-4 text-primary" />
+                    <span>{f.displayName}</span>
+                    <span className="ml-auto font-mono text-xs text-muted-foreground">
+                      /{f.recordName}
                     </span>
-                  )}
-                </div>
-                <span className="text-[10px] font-medium">{label}</span>
-                {active && <div className="absolute bottom-1 left-1/2 -translate-x-1/2 w-4 h-0.5 rounded-full bg-primary" />}
-              </div>
-            </Link>
-          );
-        })}
-      </div>
-    </nav>
-  );
-}
-
-export default function Layout({ children }: { children: React.ReactNode }) {
-  const [location] = useLocation();
-  const [mobileOpen, setMobileOpen] = useState(false);
-
-  return (
-    <div className="flex h-screen overflow-hidden bg-background">
-      {/* Desktop Sidebar */}
-      <aside className="hidden md:flex w-56 flex-shrink-0 bg-sidebar border-r border-sidebar-border flex-col">
-        <NavContent />
-      </aside>
-
-      {/* Mobile Top Bar */}
-      <div className="flex md:hidden fixed top-0 left-0 right-0 z-50 h-14 bg-background/90 backdrop-blur-lg border-b border-border items-center px-4 gap-3">
-        <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
-          <SheetTrigger asChild>
-            <button className="p-1.5 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted/60 transition-colors">
-              <Menu className="w-5 h-5" />
-            </button>
-          </SheetTrigger>
-          <SheetContent side="left" className="p-0 w-56 bg-sidebar border-sidebar-border flex flex-col">
-            <NavContent onNavClick={() => setMobileOpen(false)} />
-          </SheetContent>
-        </Sheet>
-        <div className="flex items-center gap-2 flex-1">
-          <div className="w-6 h-6 rounded-md bg-primary flex items-center justify-center">
-            <Rss className="w-3 h-3 text-white" />
-          </div>
-          <span className="text-sm font-bold text-foreground">FeedForge</span>
-        </div>
-        <ThemeToggle compact />
-      </div>
-
-      {/* Main Content */}
-      <main className="flex-1 overflow-y-auto bg-background pt-14 md:pt-0 pb-14 md:pb-0 scrollbar-thin">
-        <AnimatePresence mode="wait">
-          <motion.div
-            key={location}
-            initial={{ opacity: 0, y: 6 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.18, ease: "easeOut" }}
-            className="min-h-full"
-          >
-            {children}
-          </motion.div>
-        </AnimatePresence>
-      </main>
-
-      {/* Mobile Bottom Nav */}
-      <BottomNav />
+                  </CommandItem>
+                ))}
+              </CommandGroup>
+            </>
+          )}
+        </CommandList>
+      </CommandDialog>
     </div>
   );
 }

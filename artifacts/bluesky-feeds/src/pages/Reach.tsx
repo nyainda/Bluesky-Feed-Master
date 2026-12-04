@@ -1,599 +1,481 @@
 import { useState } from "react";
-import { motion } from "framer-motion";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { customFetch, getBaseUrl, useListFeeds } from "@workspace/api-client-react";
-import { format, formatDistanceToNow } from "date-fns";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { toast } from "sonner";
 import {
-  Globe, Radio, Rss, Zap, Plus, Trash2, ToggleLeft, ToggleRight,
-  Copy, Check, CheckCircle2, XCircle, Clock, RefreshCw, ExternalLink,
-  Settings2,
+  CheckCircle2,
+  Loader2,
+  Plus,
+  Send,
+  Share2,
+  Trash2,
+  XCircle,
+  Zap,
 } from "lucide-react";
+import PageHeader from "@/components/PageHeader";
 import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
-import { useToast } from "@/hooks/use-toast";
-import { cn } from "@/lib/utils";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
+import { Badge } from "@/components/ui/badge";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import { apiJson } from "@/lib/auth";
+import { timeAgo } from "@/lib/format";
 
-// ─── Types ────────────────────────────────────────────────────────────────────
-
-type Platform = {
+interface SyndicationPlatformRow {
   id: number;
   platform: "mastodon" | "twitter" | "threads";
   label: string;
-  config: Record<string, string | boolean>;
+  config: Record<string, string>;
   enabled: boolean;
   createdAt: string;
-};
+}
 
-type SyndicationLogEntry = {
+interface SyndicationLogRow {
   id: number;
   post_uri: string;
   platform: string;
-  status: "success" | "failed" | "pending";
+  status: string;
   external_id: string | null;
   error: string | null;
   created_at: string;
-};
+}
 
-type AmplifyItem = {
+interface AmplifyRow {
   id: number;
   post_uri: string;
   post_text: string;
   amplify_at: string;
-  status: "pending" | "done" | "failed";
-  done_at: string | null;
+  status: string;
   error: string | null;
-  created_at: string;
-};
-
-// ─── Platform metadata ────────────────────────────────────────────────────────
-
-const PLATFORM_META: Record<string, {
-  label: string;
-  color: string;
-  fields: { key: string; label: string; placeholder: string; type?: string }[];
-}> = {
-  mastodon: {
-    label: "Mastodon",
-    color: "hsl(264 89% 55%)",
-    fields: [
-      { key: "instanceUrl", label: "Instance URL", placeholder: "https://mastodon.social" },
-      { key: "accessToken", label: "Access Token", placeholder: "Your Mastodon access token", type: "password" },
-    ],
-  },
-  twitter: {
-    label: "Twitter / X",
-    color: "hsl(0 0% 10%)",
-    fields: [
-      { key: "apiKey", label: "API Key", placeholder: "Consumer Key", type: "password" },
-      { key: "apiKeySecret", label: "API Key Secret", placeholder: "Consumer Secret", type: "password" },
-      { key: "twitterAccessToken", label: "Access Token", placeholder: "OAuth Access Token", type: "password" },
-      { key: "twitterAccessTokenSecret", label: "Access Token Secret", placeholder: "OAuth Token Secret", type: "password" },
-    ],
-  },
-  threads: {
-    label: "Threads",
-    color: "hsl(330 70% 45%)",
-    fields: [
-      { key: "threadsUserId", label: "User ID", placeholder: "Your Threads numeric user ID" },
-      { key: "threadsAccessToken", label: "Access Token", placeholder: "Meta Graph API long-lived access token", type: "password" },
-    ],
-  },
-};
-
-// ─── Helpers ──────────────────────────────────────────────────────────────────
-
-function postUriToUrl(uri: string): string {
-  const match = uri.match(/^at:\/\/(did:[^/]+)\/app\.bsky\.feed\.post\/([^/]+)$/);
-  if (match) return `https://bsky.app/profile/${match[1]}/post/${match[2]}`;
-  return "https://bsky.app";
 }
 
-function CopyButton({ text }: { text: string }) {
-  const [copied, setCopied] = useState(false);
-  return (
-    <button
-      onClick={() => { navigator.clipboard.writeText(text); setCopied(true); setTimeout(() => setCopied(false), 1800); }}
-      className="p-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted/60 transition-colors flex-shrink-0"
-      title="Copy URL"
-    >
-      {copied ? <Check className="w-3.5 h-3.5 text-emerald-500" /> : <Copy className="w-3.5 h-3.5" />}
-    </button>
-  );
-}
+export default function Reach() {
+  const queryClient = useQueryClient();
 
-// ─── Add Platform Form ────────────────────────────────────────────────────────
+  const { data: platformsData } = useQuery({
+    queryKey: ["/api/syndication/platforms"],
+    queryFn: () => apiJson<{ platforms: SyndicationPlatformRow[] }>("/api/syndication/platforms"),
+  });
 
-function AddPlatformForm({ onDone }: { onDone: () => void }) {
-  const { toast } = useToast();
-  const qc = useQueryClient();
-  const [platform, setPlatform] = useState<"mastodon" | "twitter" | "threads">("mastodon");
+  const { data: logsData } = useQuery({
+    queryKey: ["/api/syndication/log"],
+    queryFn: () => apiJson<{ log: SyndicationLogRow[] }>("/api/syndication/log?limit=30"),
+  });
+
+  const { data: ampData } = useQuery({
+    queryKey: ["/api/syndication/amplify"],
+    queryFn: () => apiJson<{ queue: AmplifyRow[] }>("/api/syndication/amplify"),
+  });
+
+  const [addOpen, setAddOpen] = useState(false);
+  const [platformType, setPlatformType] = useState<"mastodon" | "twitter" | "threads">("mastodon");
   const [label, setLabel] = useState("");
-  const [fields, setFields] = useState<Record<string, string>>({});
-  const [saving, setSaving] = useState(false);
+  const [instanceUrl, setInstanceUrl] = useState("https://mastodon.social");
+  const [accessToken, setAccessToken] = useState("");
+  const [userId, setUserId] = useState("");
+  const [savingPlatform, setSavingPlatform] = useState(false);
 
-  const meta = PLATFORM_META[platform];
+  const [triggerUri, setTriggerUri] = useState("");
+  const [triggerText, setTriggerText] = useState("");
+  const [triggering, setTriggering] = useState(false);
 
-  async function handleSubmit() {
-    if (!label.trim()) { toast({ title: "Display name is required", variant: "destructive" }); return; }
-    setSaving(true);
+  const [ampUri, setAmpUri] = useState("");
+  const [ampCid, setAmpCid] = useState("");
+  const [ampText, setAmpText] = useState("");
+  const [ampAt, setAmpAt] = useState("");
+
+  async function handleAddPlatform(e: React.FormEvent) {
+    e.preventDefault();
+    setSavingPlatform(true);
     try {
-      await customFetch("/api/syndication/platforms", {
+      const config =
+        platformType === "mastodon"
+          ? { instanceUrl: instanceUrl.trim(), accessToken: accessToken.trim() }
+          : platformType === "threads"
+            ? { userId: userId.trim(), accessToken: accessToken.trim() }
+            : { apiKey: accessToken.trim() };
+
+      await apiJson("/api/syndication/platforms", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ platform, label: label.trim(), config: fields }),
+        body: JSON.stringify({
+          platform: platformType,
+          label: label.trim() || `${platformType} account`,
+          config,
+        }),
       });
-      await qc.invalidateQueries({ queryKey: ["syndication-platforms"] });
-      toast({ title: `${meta.label} connected` });
-      onDone();
-    } catch {
-      toast({ title: "Failed to add platform", variant: "destructive" });
+      toast.success("Syndication target added");
+      setAddOpen(false);
+      setLabel("");
+      setAccessToken("");
+      queryClient.invalidateQueries({ queryKey: ["/api/syndication/platforms"] });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to add platform");
     } finally {
-      setSaving(false);
+      setSavingPlatform(false);
     }
   }
 
-  return (
-    <motion.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} className="space-y-3">
-      <div className="flex items-center justify-between">
-        <span className="text-sm font-semibold text-foreground">Connect a Platform</span>
-        <button onClick={onDone} className="text-xs text-muted-foreground hover:text-foreground transition-colors">Cancel</button>
-      </div>
-      <div className="flex gap-2">
-        {(["mastodon", "twitter", "threads"] as const).map((p) => (
-          <button
-            key={p}
-            onClick={() => { setPlatform(p); setFields({}); setLabel(""); }}
-            className={cn(
-              "flex-1 py-1.5 rounded-lg border text-xs font-medium transition-colors",
-              platform === p ? "border-primary/40 bg-primary/8 text-primary" : "border-border text-muted-foreground hover:bg-muted/50",
-            )}
-          >
-            {PLATFORM_META[p].label}
-          </button>
-        ))}
-      </div>
-      <div>
-        <label className="text-xs font-medium text-muted-foreground block mb-1">Display Name</label>
-        <Input value={label} onChange={e => setLabel(e.target.value)} placeholder={`My ${meta.label}`} className="h-8 text-xs" />
-      </div>
-      {meta.fields.map((f) => (
-        <div key={f.key}>
-          <label className="text-xs font-medium text-muted-foreground block mb-1">{f.label}</label>
-          <Input
-            type={f.type ?? "text"}
-            value={fields[f.key] ?? ""}
-            onChange={e => setFields(prev => ({ ...prev, [f.key]: e.target.value }))}
-            placeholder={f.placeholder}
-            className="h-8 text-xs"
-          />
-        </div>
-      ))}
-      {platform === "twitter" && (
-        <p className="text-[11px] text-amber-500/80 bg-amber-500/8 border border-amber-500/20 rounded-lg px-3 py-2 leading-relaxed">
-          Requires a Twitter Developer App with OAuth 1.0a credentials. Free tier: 500 posts/month.
-        </p>
-      )}
-      {platform === "threads" && (
-        <p className="text-[11px] text-amber-500/80 bg-amber-500/8 border border-amber-500/20 rounded-lg px-3 py-2 leading-relaxed">
-          Requires Meta Threads API access. Get your User ID and long-lived token from Meta for Developers.
-        </p>
-      )}
-      <Button onClick={handleSubmit} disabled={saving} size="sm" className="w-full h-8 text-xs gap-1.5">
-        {saving ? <RefreshCw className="w-3 h-3 animate-spin" /> : <Plus className="w-3 h-3" />}
-        {saving ? "Saving…" : `Connect ${meta.label}`}
-      </Button>
-    </motion.div>
-  );
-}
-
-// ─── Platform Card ────────────────────────────────────────────────────────────
-
-function PlatformCard({ platform, onDelete, onToggle }: { platform: Platform; onDelete: () => void; onToggle: () => void }) {
-  const meta = PLATFORM_META[platform.platform] ?? { label: platform.platform, color: "hsl(0 0% 50%)", fields: [] };
-  return (
-    <div className="flex items-center gap-3 px-4 py-3 border-b border-border/40 last:border-0">
-      <div className="w-8 h-8 rounded-lg flex-shrink-0 flex items-center justify-center text-white text-xs font-bold"
-        style={{ background: meta.color }}>
-        {meta.label[0]}
-      </div>
-      <div className="flex-1 min-w-0">
-        <div className="text-sm font-semibold text-foreground truncate">{platform.label}</div>
-        <div className="text-[11px] text-muted-foreground">{meta.label}</div>
-      </div>
-      <div className="flex items-center gap-2 flex-shrink-0">
-        <span className={cn(
-          "text-[10px] px-1.5 py-0.5 rounded-full font-medium",
-          platform.enabled ? "bg-emerald-500/10 text-emerald-500" : "bg-muted text-muted-foreground",
-        )}>
-          {platform.enabled ? "ON" : "OFF"}
-        </span>
-        <button onClick={onToggle} className="text-muted-foreground hover:text-foreground transition-colors">
-          {platform.enabled ? <ToggleRight className="w-5 h-5 text-emerald-500" /> : <ToggleLeft className="w-5 h-5" />}
-        </button>
-        <button onClick={onDelete} className="p-1.5 rounded-md text-muted-foreground hover:text-destructive hover:bg-destructive/8 transition-colors">
-          <Trash2 className="w-3.5 h-3.5" />
-        </button>
-      </div>
-    </div>
-  );
-}
-
-// ─── RSS Section ──────────────────────────────────────────────────────────────
-
-function RssSection() {
-  const { data: feedsData } = useListFeeds();
-  const feeds = feedsData ?? [];
-  const workerUrl = getBaseUrl() ?? window.location.origin;
-
-  if (feeds.length === 0) return (
-    <div className="flex flex-col items-center justify-center h-32 gap-2">
-      <Rss className="w-8 h-8 text-muted-foreground/20" />
-      <p className="text-sm text-muted-foreground">No feeds created yet</p>
-    </div>
-  );
-
-  return (
-    <div className="divide-y divide-border/40">
-      {feeds.map((feed) => {
-        const rssUrl = `${workerUrl}/api/feeds/${feed.id}/rss`;
-        return (
-          <div key={feed.id} className="px-4 py-3 flex items-center gap-3">
-            <div className="w-7 h-7 rounded-lg bg-orange-500/10 border border-orange-500/20 flex items-center justify-center flex-shrink-0">
-              <Rss className="w-3.5 h-3.5 text-orange-500" />
-            </div>
-            <div className="flex-1 min-w-0">
-              <div className="text-sm font-medium text-foreground truncate">{feed.displayName}</div>
-              <div className="text-[11px] text-muted-foreground font-mono truncate">{rssUrl}</div>
-            </div>
-            <div className="flex items-center gap-1 flex-shrink-0">
-              <CopyButton text={rssUrl} />
-              <a href={rssUrl} target="_blank" rel="noreferrer"
-                className="p-1.5 rounded-md text-muted-foreground hover:text-foreground hover:bg-muted/60 transition-colors">
-                <ExternalLink className="w-3.5 h-3.5" />
-              </a>
-            </div>
-          </div>
-        );
-      })}
-      <div className="px-4 py-3 bg-muted/5">
-        <p className="text-[11px] text-muted-foreground/70 leading-relaxed">
-          Share these RSS URLs with Feedly, Reeder, Zapier, IFTTT, or email newsletter services to distribute your feed globally.
-        </p>
-      </div>
-    </div>
-  );
-}
-
-// ─── Syndication Log ──────────────────────────────────────────────────────────
-
-function SyndicationLog() {
-  const { data, isLoading } = useQuery<{ log: SyndicationLogEntry[] }>({
-    queryKey: ["syndication-log"],
-    queryFn: () => customFetch("/api/syndication/log?limit=20"),
-    staleTime: 30_000,
-    refetchInterval: 60_000,
-  });
-  const log = data?.log ?? [];
-
-  if (isLoading) return <div className="p-4 space-y-2">{Array.from({ length: 5 }).map((_, i) => <div key={i} className="h-8 rounded bg-muted animate-pulse" />)}</div>;
-  if (log.length === 0) return (
-    <div className="flex flex-col items-center justify-center h-28 gap-2">
-      <Radio className="w-7 h-7 text-muted-foreground/20" />
-      <p className="text-sm text-muted-foreground">No cross-posts yet — compose a post to start</p>
-    </div>
-  );
-
-  return (
-    <div className="divide-y divide-border/40">
-      {log.map((entry) => (
-        <div key={entry.id} className="px-4 py-2.5 flex items-center gap-3">
-          {entry.status === "success"
-            ? <CheckCircle2 className="w-4 h-4 text-emerald-500 flex-shrink-0" />
-            : entry.status === "failed"
-            ? <XCircle className="w-4 h-4 text-destructive flex-shrink-0" />
-            : <Clock className="w-4 h-4 text-muted-foreground flex-shrink-0" />}
-          <div className="flex-1 min-w-0">
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-medium text-foreground capitalize">{PLATFORM_META[entry.platform]?.label ?? entry.platform}</span>
-              {entry.error && <span className="text-[10px] text-destructive truncate max-w-48">{entry.error}</span>}
-            </div>
-            <span className="text-[11px] text-muted-foreground">{formatDistanceToNow(new Date(entry.created_at), { addSuffix: true })}</span>
-          </div>
-          <a href={postUriToUrl(entry.post_uri)} target="_blank" rel="noreferrer"
-            className="p-1 rounded text-muted-foreground hover:text-foreground transition-colors flex-shrink-0">
-            <ExternalLink className="w-3 h-3" />
-          </a>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-// ─── Amplification Queue ──────────────────────────────────────────────────────
-
-function AmplificationSection() {
-  const { toast } = useToast();
-  const qc = useQueryClient();
-  const [showForm, setShowForm] = useState(false);
-  const [postUri, setPostUri] = useState("");
-  const [postCid, setPostCid] = useState("");
-  const [postText, setPostText] = useState("");
-  const [amplifyAt, setAmplifyAt] = useState("");
-
-  const { data, isLoading } = useQuery<{ queue: AmplifyItem[] }>({
-    queryKey: ["amplify-queue"],
-    queryFn: () => customFetch("/api/syndication/amplify"),
-    staleTime: 30_000,
-  });
-  const queue = data?.queue ?? [];
-
-  const add = useMutation({
-    mutationFn: (body: object) => customFetch("/api/syndication/amplify", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    }),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["amplify-queue"] });
-      toast({ title: "Repost scheduled!" });
-      setShowForm(false);
-      setPostUri(""); setPostCid(""); setPostText(""); setAmplifyAt("");
-    },
-    onError: () => toast({ title: "Failed to schedule repost", variant: "destructive" }),
-  });
-
-  const remove = useMutation({
-    mutationFn: (id: number) => customFetch(`/api/syndication/amplify/${id}`, { method: "DELETE" }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["amplify-queue"] }),
-  });
-
-  function getDefaultTime() {
-    const d = new Date(Date.now() + 4 * 3600 * 1000);
-    return d.toISOString().slice(0, 16);
+  async function togglePlatform(id: number, enabled: boolean) {
+    try {
+      await apiJson(`/api/syndication/platforms/${id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ enabled: !enabled }),
+      });
+      queryClient.invalidateQueries({ queryKey: ["/api/syndication/platforms"] });
+    } catch {
+      toast.error("Failed to toggle target");
+    }
   }
 
-  return (
-    <div>
-      {isLoading ? (
-        <div className="p-4 space-y-2">{Array.from({ length: 3 }).map((_, i) => <div key={i} className="h-8 rounded bg-muted animate-pulse" />)}</div>
-      ) : queue.length === 0 && !showForm ? (
-        <div className="flex flex-col items-center justify-center h-24 gap-2">
-          <Zap className="w-7 h-7 text-muted-foreground/20" />
-          <p className="text-sm text-muted-foreground">No reposts scheduled</p>
-        </div>
-      ) : (
-        <div className="divide-y divide-border/40">
-          {queue.map((item) => (
-            <div key={item.id} className="px-4 py-2.5 flex items-center gap-3">
-              {item.status === "done"
-                ? <CheckCircle2 className="w-4 h-4 text-emerald-500 flex-shrink-0" />
-                : item.status === "failed"
-                ? <XCircle className="w-4 h-4 text-destructive flex-shrink-0" />
-                : <Clock className="w-4 h-4 text-amber-500 flex-shrink-0" />}
-              <div className="flex-1 min-w-0">
-                {item.post_text && <p className="text-xs text-foreground truncate">{item.post_text.slice(0, 80)}</p>}
-                <span className="text-[11px] text-muted-foreground">
-                  {item.status === "pending"
-                    ? `Reposts ${format(new Date(item.amplify_at), "MMM d, h:mm a")}`
-                    : item.status === "done" && item.done_at
-                    ? `Reposted ${formatDistanceToNow(new Date(item.done_at), { addSuffix: true })}`
-                    : `Failed: ${item.error?.slice(0, 60)}`}
-                </span>
-              </div>
-              {item.status === "pending" && (
-                <button onClick={() => remove.mutate(item.id)}
-                  className="p-1.5 rounded-md text-muted-foreground hover:text-destructive hover:bg-destructive/8 transition-colors flex-shrink-0">
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
+  async function deletePlatform(id: number) {
+    try {
+      await apiJson(`/api/syndication/platforms/${id}`, { method: "DELETE" });
+      queryClient.invalidateQueries({ queryKey: ["/api/syndication/platforms"] });
+      toast.success("Platform removed");
+    } catch {
+      toast.error("Failed to remove platform");
+    }
+  }
 
-      <div className="px-4 py-3 border-t border-border/50">
-        {!showForm ? (
-          <Button size="sm" variant="outline" className="w-full h-8 text-xs gap-1.5"
-            onClick={() => { setShowForm(true); setAmplifyAt(getDefaultTime()); }}>
-            <Zap className="w-3 h-3" /> Schedule a Repost
-          </Button>
-        ) : (
-          <motion.div initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }} className="space-y-3">
-            <div>
-              <label className="text-xs font-medium text-muted-foreground block mb-1">Post URI</label>
-              <Input value={postUri} onChange={e => setPostUri(e.target.value)}
-                placeholder="at://did:plc:xxx/app.bsky.feed.post/rkey" className="h-8 text-xs font-mono" />
-            </div>
-            <div>
-              <label className="text-xs font-medium text-muted-foreground block mb-1">Post CID</label>
-              <Input value={postCid} onChange={e => setPostCid(e.target.value)}
-                placeholder="bafyreia..." className="h-8 text-xs font-mono" />
-            </div>
-            <div>
-              <label className="text-xs font-medium text-muted-foreground block mb-1">Post Text <span className="text-muted-foreground/50">(optional)</span></label>
-              <Input value={postText} onChange={e => setPostText(e.target.value)}
-                placeholder="What the post says…" className="h-8 text-xs" />
-            </div>
-            <div>
-              <label className="text-xs font-medium text-muted-foreground block mb-1">Repost At</label>
-              <Input type="datetime-local" value={amplifyAt} onChange={e => setAmplifyAt(e.target.value)} className="h-8 text-xs" />
-            </div>
-            <div className="flex gap-2">
-              <Button size="sm" className="flex-1 h-8 text-xs gap-1"
-                onClick={() => add.mutate({ postUri, postCid, postText, amplifyAt })}
-                disabled={!postUri || !postCid || !amplifyAt || add.isPending}>
-                {add.isPending ? <RefreshCw className="w-3 h-3 animate-spin" /> : <Zap className="w-3 h-3" />}
-                {add.isPending ? "Scheduling…" : "Schedule"}
-              </Button>
-              <Button size="sm" variant="outline" className="h-8 text-xs" onClick={() => setShowForm(false)}>Cancel</Button>
-            </div>
-          </motion.div>
-        )}
-      </div>
-    </div>
-  );
-}
+  async function handleManualTrigger(e: React.FormEvent) {
+    e.preventDefault();
+    setTriggering(true);
+    try {
+      await apiJson("/api/syndication/trigger", {
+        method: "POST",
+        body: JSON.stringify({ postUri: triggerUri.trim(), text: triggerText.trim() }),
+      });
+      toast.success("Cross-post triggered cleanly");
+      setTriggerUri("");
+      setTriggerText("");
+      queryClient.invalidateQueries({ queryKey: ["/api/syndication/log"] });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to syndicate");
+    } finally {
+      setTriggering(false);
+    }
+  }
 
-// ─── Main Page ────────────────────────────────────────────────────────────────
+  async function handleScheduleAmplify(e: React.FormEvent) {
+    e.preventDefault();
+    try {
+      await apiJson("/api/syndication/amplify", {
+        method: "POST",
+        body: JSON.stringify({
+          postUri: ampUri.trim(),
+          postCid: ampCid.trim(),
+          postText: ampText.trim(),
+          amplifyAt: new Date(ampAt).toISOString(),
+        }),
+      });
+      toast.success("Repost amplification scheduled");
+      setAmpUri("");
+      setAmpCid("");
+      setAmpText("");
+      setAmpAt("");
+      queryClient.invalidateQueries({ queryKey: ["/api/syndication/amplify"] });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to schedule amplification");
+    }
+  }
 
-export default function Reach() {
-  const { toast } = useToast();
-  const qc = useQueryClient();
-  const [showAddPlatform, setShowAddPlatform] = useState(false);
+  async function deleteAmplify(id: number) {
+    try {
+      await apiJson(`/api/syndication/amplify/${id}`, { method: "DELETE" });
+      queryClient.invalidateQueries({ queryKey: ["/api/syndication/amplify"] });
+    } catch {
+      toast.error("Failed to delete amplification item");
+    }
+  }
 
-  const { data: platformsData, isLoading: loadingPlatforms } = useQuery<{ platforms: Platform[] }>({
-    queryKey: ["syndication-platforms"],
-    queryFn: () => customFetch("/api/syndication/platforms"),
-    staleTime: 30_000,
-  });
   const platforms = platformsData?.platforms ?? [];
-
-  const deletePlatform = useMutation({
-    mutationFn: (id: number) => customFetch(`/api/syndication/platforms/${id}`, { method: "DELETE" }),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ["syndication-platforms"] }); toast({ title: "Platform removed" }); },
-  });
-
-  const togglePlatform = useMutation({
-    mutationFn: ({ id, enabled }: { id: number; enabled: boolean }) =>
-      customFetch(`/api/syndication/platforms/${id}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ enabled }),
-      }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["syndication-platforms"] }),
-  });
-
-  const enabledCount = platforms.filter((p) => p.enabled).length;
+  const logs = logsData?.log ?? [];
+  const queue = ampData?.queue ?? [];
 
   return (
-    <div className="px-4 py-5 md:px-8 md:py-8 max-w-5xl mx-auto">
-      <motion.div initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }} className="mb-6">
-        <div className="flex items-center gap-3 mb-1">
-          <div className="w-8 h-8 rounded-xl bg-primary/10 border border-primary/20 flex items-center justify-center flex-shrink-0">
-            <Globe className="w-4 h-4 text-primary" />
-          </div>
-          <h1 className="text-xl md:text-2xl font-bold text-foreground tracking-tight">Global Reach</h1>
-        </div>
-        <p className="text-sm text-muted-foreground mt-1">
-          Cross-post to multiple platforms, distribute via RSS, and amplify posts at peak hours.
-        </p>
-      </motion.div>
+    <div className="space-y-6">
+      <PageHeader
+        eyebrow="Syndication & Boost"
+        title="Reach & Cross-Posting"
+        description="Mirror Bluesky posts to Mastodon, X/Twitter, or Threads and schedule timed repost amplifications."
+        actions={
+          <Button onClick={() => setAddOpen(true)} className="gap-1.5">
+            <Plus className="h-4 w-4" /> Connect Platform
+          </Button>
+        }
+      />
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-        <div className="space-y-5">
-          {/* Platform Syndication */}
-          <motion.section initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.04 }}>
-            <div className="bg-card border border-card-border rounded-xl overflow-hidden">
-              <div className="px-4 py-3 border-b border-border/50 flex items-center justify-between bg-muted/10">
-                <div className="flex items-center gap-2">
-                  <Radio className="w-4 h-4 text-primary" />
-                  <span className="text-sm font-semibold text-foreground">Platform Syndication</span>
-                  {enabledCount > 0 && (
-                    <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-500/10 text-emerald-500 font-medium">{enabledCount} active</span>
-                  )}
-                </div>
-                {!showAddPlatform && (
-                  <Button size="sm" variant="outline" className="h-7 text-xs gap-1" onClick={() => setShowAddPlatform(true)}>
-                    <Plus className="w-3 h-3" /> Connect
-                  </Button>
-                )}
-              </div>
-              {showAddPlatform && (
-                <div className="p-4 border-b border-border/50">
-                  <AddPlatformForm onDone={() => setShowAddPlatform(false)} />
-                </div>
-              )}
-              {loadingPlatforms ? (
-                <div className="p-4 space-y-2">{Array.from({ length: 2 }).map((_, i) => <div key={i} className="h-12 rounded bg-muted animate-pulse" />)}</div>
-              ) : platforms.length === 0 && !showAddPlatform ? (
-                <div className="flex flex-col items-center justify-center h-36 gap-3 px-6 text-center">
-                  <Globe className="w-9 h-9 text-muted-foreground/20" />
+      <div className="grid gap-6 lg:grid-cols-2">
+        {/* Connected Platforms */}
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <Share2 className="h-4 w-4 text-primary" />
+              Syndication Targets ({platforms.length})
+            </CardTitle>
+            <CardDescription>Auto-receives every new post composed in FeedForge</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-2.5">
+            {platforms.length === 0 ? (
+              <p className="py-6 text-center text-xs text-muted-foreground">
+                No cross-posting destinations connected yet.
+              </p>
+            ) : (
+              platforms.map((p) => (
+                <div
+                  key={p.id}
+                  className="flex items-center justify-between rounded-xl border p-3 text-sm"
+                >
                   <div>
-                    <p className="text-sm font-semibold text-foreground">No platforms connected</p>
-                    <p className="text-xs text-muted-foreground mt-1">Connect Mastodon, Twitter/X, or Threads to auto cross-post whenever you compose on Bluesky.</p>
+                    <div className="flex items-center gap-2 font-medium">
+                      <span>{p.label}</span>
+                      <Badge variant="outline" className="text-[10px] uppercase">
+                        {p.platform}
+                      </Badge>
+                    </div>
+                    <div className="font-mono text-[11px] text-muted-foreground">
+                      {p.config.instanceUrl || "Token configured"}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Switch
+                      checked={p.enabled}
+                      onCheckedChange={() => togglePlatform(p.id, p.enabled)}
+                    />
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-8 w-8 text-destructive"
+                      onClick={() => deletePlatform(p.id)}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
                   </div>
                 </div>
-              ) : (
-                platforms.map((p) => (
-                  <PlatformCard
-                    key={p.id}
-                    platform={p}
-                    onDelete={() => deletePlatform.mutate(p.id)}
-                    onToggle={() => togglePlatform.mutate({ id: p.id, enabled: !p.enabled })}
-                  />
-                ))
-              )}
-              <div className="px-4 py-3 border-t border-border/50 bg-muted/5">
-                <p className="text-[11px] text-muted-foreground/70 leading-relaxed">
-                  Posts are automatically cross-posted when you use Compose → Post Now.
-                </p>
-              </div>
-            </div>
-          </motion.section>
+              ))
+            )}
+          </CardContent>
+        </Card>
 
-          {/* Cross-post History */}
-          <motion.section initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.08 }}>
-            <div className="bg-card border border-card-border rounded-xl overflow-hidden">
-              <div className="px-4 py-3 border-b border-border/50 flex items-center gap-2 bg-muted/10">
-                <CheckCircle2 className="w-4 h-4 text-muted-foreground" />
-                <span className="text-sm font-semibold text-foreground">Cross-post History</span>
+        {/* Manual Trigger Cross-Post */}
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <Send className="h-4 w-4 text-primary" />
+              Manual Syndication Trigger
+            </CardTitle>
+            <CardDescription>Send any Bluesky post text immediately to active targets</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <form onSubmit={handleManualTrigger} className="space-y-3">
+              <div className="space-y-1">
+                <Label className="text-xs">Post AT URI</Label>
+                <Input
+                  value={triggerUri}
+                  onChange={(e) => setTriggerUri(e.target.value)}
+                  placeholder="at://did:plc:.../app.bsky.feed.post/..."
+                  className="font-mono text-xs"
+                  required
+                />
               </div>
-              <SyndicationLog />
-            </div>
-          </motion.section>
-        </div>
-
-        <div className="space-y-5">
-          {/* RSS / Global Distribution */}
-          <motion.section initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.06 }}>
-            <div className="bg-card border border-card-border rounded-xl overflow-hidden">
-              <div className="px-4 py-3 border-b border-border/50 flex items-center gap-2 bg-muted/10">
-                <Rss className="w-4 h-4 text-orange-500" />
-                <span className="text-sm font-semibold text-foreground">RSS / Global Distribution</span>
+              <div className="space-y-1">
+                <Label className="text-xs">Post Content</Label>
+                <textarea
+                  rows={3}
+                  value={triggerText}
+                  onChange={(e) => setTriggerText(e.target.value)}
+                  placeholder="Text to mirror..."
+                  className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
+                  required
+                />
               </div>
-              <RssSection />
-            </div>
-          </motion.section>
+              <Button type="submit" disabled={triggering} size="sm" className="gap-1.5">
+                {triggering && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                Syndicate Now
+              </Button>
+            </form>
+          </CardContent>
+        </Card>
+      </div>
 
-          {/* Amplification */}
-          <motion.section initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.10 }}>
-            <div className="bg-card border border-card-border rounded-xl overflow-hidden">
-              <div className="px-4 py-3 border-b border-border/50 flex items-center gap-2 bg-muted/10">
-                <Zap className="w-4 h-4 text-yellow-500" />
-                <span className="text-sm font-semibold text-foreground">Bluesky Amplification</span>
-                <span className="text-[10px] text-muted-foreground ml-auto">Schedule reposts</span>
+      {/* Delayed Amplification + Delivery Log */}
+      <div className="grid gap-6 lg:grid-cols-2">
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <Zap className="h-4 w-4 text-amber-500" />
+              Delayed Self-Repost Amplifier
+            </CardTitle>
+            <CardDescription>Schedule timed reposts to catch secondary timezone waves</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <form onSubmit={handleScheduleAmplify} className="space-y-2.5">
+              <div className="grid gap-2 sm:grid-cols-2">
+                <Input
+                  value={ampUri}
+                  onChange={(e) => setAmpUri(e.target.value)}
+                  placeholder="Post AT URI"
+                  className="font-mono text-xs"
+                  required
+                />
+                <Input
+                  value={ampCid}
+                  onChange={(e) => setAmpCid(e.target.value)}
+                  placeholder="Post CID"
+                  className="font-mono text-xs"
+                  required
+                />
               </div>
-              <AmplificationSection />
-            </div>
-          </motion.section>
+              <div className="grid gap-2 sm:grid-cols-2">
+                <Input
+                  value={ampText}
+                  onChange={(e) => setAmpText(e.target.value)}
+                  placeholder="Optional note"
+                  className="text-xs"
+                />
+                <Input
+                  type="datetime-local"
+                  value={ampAt}
+                  onChange={(e) => setAmpAt(e.target.value)}
+                  className="font-mono text-xs"
+                  required
+                />
+              </div>
+              <Button type="submit" size="sm" variant="secondary">
+                Queue Amplification
+              </Button>
+            </form>
 
-          {/* How it works */}
-          <motion.section initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.12 }}>
-            <div className="bg-card border border-card-border rounded-xl p-4 space-y-3">
-              <h3 className="text-sm font-semibold text-foreground flex items-center gap-2">
-                <Settings2 className="w-4 h-4 text-muted-foreground" /> How it works
-              </h3>
-              <div className="space-y-2.5">
-                {[
-                  { icon: Radio, label: "Auto-syndication", desc: "Every post you compose is simultaneously sent to all active platforms." },
-                  { icon: Rss, label: "RSS subscription", desc: "Anyone with an RSS reader can follow your feed. Works with Zapier, IFTTT, and email newsletters." },
-                  { icon: Zap, label: "Amplification", desc: "Schedule reposts of your own content at different times to reach audiences in other time zones." },
-                ].map(({ icon: Icon, label, desc }) => (
-                  <div key={label} className="flex items-start gap-2.5">
-                    <div className="w-6 h-6 rounded-md bg-muted flex items-center justify-center flex-shrink-0 mt-0.5">
-                      <Icon className="w-3 h-3 text-muted-foreground" />
-                    </div>
-                    <div>
-                      <div className="text-xs font-medium text-foreground">{label}</div>
-                      <div className="text-[11px] text-muted-foreground/70 leading-relaxed mt-0.5">{desc}</div>
+            <div className="space-y-2 max-h-60 overflow-y-auto pt-2">
+              {queue.map((q) => (
+                <div key={q.id} className="flex items-center justify-between rounded-lg border p-2.5 text-xs">
+                  <div className="min-w-0">
+                    <div className="font-medium truncate">{q.post_text || q.post_uri}</div>
+                    <div className="font-mono text-[11px] text-muted-foreground">
+                      {new Date(q.amplify_at).toLocaleString()} • {q.status}
                     </div>
                   </div>
-                ))}
-              </div>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    className="h-7 w-7 text-destructive shrink-0"
+                    onClick={() => deleteAmplify(q.id)}
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </Button>
+                </div>
+              ))}
             </div>
-          </motion.section>
-        </div>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle className="text-base">Syndication Delivery Log</CardTitle>
+            <CardDescription>Recent cross-posting attempts &amp; external IDs</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-2 max-h-96 overflow-y-auto">
+            {logs.length === 0 ? (
+              <p className="py-6 text-center text-xs text-muted-foreground">No syndication logs yet.</p>
+            ) : (
+              logs.map((l) => (
+                <div key={l.id} className="flex items-start justify-between gap-2 rounded-lg border p-2.5 text-xs">
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex items-center gap-1.5 font-medium">
+                      {l.status === "sent" ? (
+                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                      ) : (
+                        <XCircle className="h-3.5 w-3.5 text-rose-500" />
+                      )}
+                      <span className="uppercase font-mono">{l.platform}</span>
+                      <span className="text-muted-foreground">• {l.status}</span>
+                    </div>
+                    <div className="font-mono text-[11px] text-muted-foreground truncate">
+                      {l.error || l.external_id || l.post_uri}
+                    </div>
+                  </div>
+                  <span className="font-mono text-[11px] text-muted-foreground shrink-0">
+                    {timeAgo(l.created_at)}
+                  </span>
+                </div>
+              ))
+            )}
+          </CardContent>
+        </Card>
       </div>
+
+      {/* Add Platform Modal */}
+      <Dialog open={addOpen} onOpenChange={setAddOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Connect Cross-Posting Platform</DialogTitle>
+            <DialogDescription>Store credentials securely in Cloudflare D1 for automated syndication.</DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleAddPlatform} className="space-y-3">
+            <div className="space-y-1">
+              <Label>Platform</Label>
+              <select
+                value={platformType}
+                onChange={(e) => setPlatformType(e.target.value as "mastodon" | "twitter" | "threads")}
+                className="w-full h-9 rounded-md border border-input bg-background px-3 text-sm"
+              >
+                <option value="mastodon">Mastodon</option>
+                <option value="threads">Threads</option>
+                <option value="twitter">X / Twitter</option>
+              </select>
+            </div>
+            <div className="space-y-1">
+              <Label>Label</Label>
+              <Input
+                value={label}
+                onChange={(e) => setLabel(e.target.value)}
+                placeholder="@myaccount@mastodon.social"
+              />
+            </div>
+            {platformType === "mastodon" && (
+              <div className="space-y-1">
+                <Label>Instance URL</Label>
+                <Input
+                  value={instanceUrl}
+                  onChange={(e) => setInstanceUrl(e.target.value)}
+                  placeholder="https://mastodon.social"
+                />
+              </div>
+            )}
+            {platformType === "threads" && (
+              <div className="space-y-1">
+                <Label>Threads User ID</Label>
+                <Input value={userId} onChange={(e) => setUserId(e.target.value)} placeholder="123456789" />
+              </div>
+            )}
+            <div className="space-y-1">
+              <Label>Access Token / API Key</Label>
+              <Input
+                type="password"
+                value={accessToken}
+                onChange={(e) => setAccessToken(e.target.value)}
+                required
+              />
+            </div>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setAddOpen(false)}>
+                Cancel
+              </Button>
+              <Button type="submit" disabled={savingPlatform}>
+                {savingPlatform ? "Saving..." : "Save Target"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

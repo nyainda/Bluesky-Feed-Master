@@ -1,6 +1,14 @@
-import { eq, sql } from "drizzle-orm";
-import { createDb, feedsTable, keywordsTable, indexedPostsTable } from "../db";
+import { eq } from "drizzle-orm";
+import { createDb, feedsTable, keywordsTable } from "../db";
 import { batchMarkAuthorsDirty } from "./author-scoring";
+import { getAuthenticatedAgent } from "./bsky-session";
+import { recordD1Meta, refreshFeedStatsCache } from "./d1-metrics";
+import {
+  evaluateFeedMatch,
+  extractPostFeatures,
+  parseFeedFilterConfig,
+  type CompiledFeedRule,
+} from "./feed-rules";
 import type { Env } from "../index";
 
 export type FeedIndexResult = {
@@ -12,19 +20,17 @@ export type FeedIndexResult = {
 };
 
 /**
- * Search-API indexer — supplemental backfill pass.
+ * Search-API & List/Author indexer — supplemental backfill pass.
  *
- * In cron mode (default): staggered round-robin — indexes ONE feed per tick so
- * each feed gets fresh search results every (feeds.length × 3) minutes without
- * hammering the rate limit. Pass maxFeeds=Infinity for manual full-index.
- *
- * Jetstream (jetstream.ts) is the primary real-time indexer; this catches posts
- * that predate the Jetstream cursor or fall outside its filter window.
+ * Uses cached Bluesky JWT session (`getAuthenticatedAgent`), batched D1 writes to
+ * both `indexed_posts` and normalized `post_tags`, and enforces feed filter rules.
  */
-export async function runIndexer(env: Env, options?: { maxFeeds?: number }): Promise<FeedIndexResult[]> {
+export async function runIndexer(
+  env: Env,
+  options?: { maxFeeds?: number },
+): Promise<FeedIndexResult[]> {
   const db = createDb(env.DB);
 
-  // ── Phase 1: Read all config from D1 BEFORE any external HTTP calls ──────────
   const allActiveFeeds = await db
     .select()
     .from(feedsTable)
@@ -35,64 +41,72 @@ export async function runIndexer(env: Env, options?: { maxFeeds?: number }): Pro
     return [];
   }
 
-  const maxFeeds = options?.maxFeeds ?? 1; // default: 1 feed per tick (staggered)
-
-  // Round-robin: pick which feed(s) to index this tick
+  const maxFeeds = options?.maxFeeds ?? 1;
   let feeds = allActiveFeeds;
-  if (maxFeeds < allActiveFeeds.length) {
-    const idxRow = await env.DB
-      .prepare("SELECT value FROM cron_settings WHERE key = 'indexer_feed_cursor'")
-      .first<{ value: string }>();
-    const currentIdx = parseInt(idxRow?.value ?? "0", 10) || 0;
-    const nextIdx = (currentIdx + maxFeeds) % allActiveFeeds.length;
 
-    feeds = allActiveFeeds.slice(currentIdx, currentIdx + maxFeeds);
+  if (maxFeeds < allActiveFeeds.length) {
+    const idxRow = await env.DB.prepare(
+      "SELECT value FROM cron_settings WHERE key = 'indexer_feed_cursor'",
+    ).first<{ value: string }>();
+    const currentIdx = parseInt(idxRow?.value ?? "0", 10) || 0;
+    const safeIdx = currentIdx % allActiveFeeds.length;
+    const nextIdx = (safeIdx + maxFeeds) % allActiveFeeds.length;
+
+    feeds = allActiveFeeds.slice(safeIdx, safeIdx + maxFeeds);
     if (feeds.length < maxFeeds) {
-      // Wrap around
       feeds = [...feeds, ...allActiveFeeds.slice(0, maxFeeds - feeds.length)];
     }
 
-    // Advance cursor for next tick
-    await env.DB
-      .prepare(
-        "INSERT INTO cron_settings (key, value) VALUES ('indexer_feed_cursor', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')"
-      )
+    await env.DB.prepare(
+      "INSERT INTO cron_settings (key, value) VALUES ('indexer_feed_cursor', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')",
+    )
       .bind(String(nextIdx))
       .run()
       .catch(() => {});
-
-    console.log(`[indexer] Staggered — indexing feed ${currentIdx + 1}/${allActiveFeeds.length}: "${feeds.map(f => f.recordName).join(", ")}"`);
   }
 
-  // Load all keywords across all active feeds in a single D1 query
   const allKeywordRows = await db.select().from(keywordsTable);
-  const keywordsByFeed = new Map<number, string[]>();
+  const keywordsByFeed = new Map<number, Array<{ keyword: string; kind: string }>>();
   for (const row of allKeywordRows) {
     if (!keywordsByFeed.has(row.feedId)) keywordsByFeed.set(row.feedId, []);
-    keywordsByFeed.get(row.feedId)!.push(row.keyword);
+    keywordsByFeed.get(row.feedId)!.push({
+      keyword: row.keyword,
+      kind: row.kind ?? "include",
+    });
   }
 
-  // ── Phase 2: Login to Bluesky (external HTTP) ────────────────────────────────
-  const { AtpAgent } = await import("@atproto/api");
-  const agent = new AtpAgent({ service: "https://bsky.social" });
-  await agent.login({
-    identifier: env.BLUESKY_HANDLE,
-    password: env.BLUESKY_APP_PASSWORD,
-  });
-
-  // ── Phase 3: Search + insert, one feed at a time ─────────────────────────────
-  const CONCURRENCY = 2;        // 2 keywords × 2 searches = 4 concurrent API calls per batch (safe under rate limit)
-  const BATCH_DELAY_MS = 600;  // 600ms between keyword batches — prevents search API rate limiting on later feeds
-  const FEED_DELAY_MS = 1500;  // 1.5s between feeds — ensures every feed gets fresh quota
-
+  const agent = await getAuthenticatedAgent(env);
   const allResults: FeedIndexResult[] = [];
+  let anyIndexed = false;
 
   for (let feedIdx = 0; feedIdx < feeds.length; feedIdx++) {
     const feed = feeds[feedIdx];
-    const keywords = keywordsByFeed.get(feed.id) ?? [];
+    const kwRows = keywordsByFeed.get(feed.id) ?? [];
+    const includeKeywords = kwRows
+      .filter((k) => k.kind !== "exclude" && k.kind !== "author")
+      .map((k) => k.keyword.toLowerCase().trim())
+      .filter(Boolean);
+    const excludeFromKw = kwRows
+      .filter((k) => k.kind === "exclude")
+      .map((k) => k.keyword.toLowerCase().trim())
+      .filter(Boolean);
+    const allowedFromKw = kwRows
+      .filter((k) => k.kind === "author")
+      .map((k) => k.keyword.trim())
+      .filter(Boolean);
 
-    if (keywords.length === 0) {
-      console.log(`[indexer] Feed "${feed.recordName}" has no keywords — skipping.`);
+    const config = parseFeedFilterConfig(feed.filterConfigJson);
+    const compiledRule: CompiledFeedRule = {
+      feedId: feed.id,
+      recordName: feed.recordName,
+      includeKeywords,
+      excludeKeywords: [...new Set([...excludeFromKw, ...config.excludeKeywords])],
+      allowedAuthorsSet: new Set([...config.allowedAuthors, ...allowedFromKw]),
+      blockedAuthorsSet: new Set(config.blockedAuthors),
+      config,
+    };
+
+    if (includeKeywords.length === 0 && compiledRule.allowedAuthorsSet.size === 0) {
       allResults.push({ feed: feed.recordName, keywords: 0, indexed: 0, skipped: 0, errors: [] });
       continue;
     }
@@ -101,129 +115,175 @@ export async function runIndexer(env: Env, options?: { maxFeeds?: number }): Pro
     let feedSkipped = 0;
     const feedErrors: string[] = [];
     const algoTag = feed.recordName;
+    const nowIso = new Date().toISOString();
 
-    for (let i = 0; i < keywords.length; i += CONCURRENCY) {
-      const batch = keywords.slice(i, i + CONCURRENCY);
+    // Pick up to 4 keywords per feed tick to stay comfortably within subrequest/CPU budgets
+    const kwSlice = includeKeywords.slice(0, maxFeeds === Infinity ? 12 : 4);
+    const collectedPosts = new Map<string, (typeof searchPostsType)[number]>();
+    let searchPostsType: Awaited<ReturnType<typeof agent.app.bsky.feed.searchPosts>>["data"]["posts"] = [];
 
-      await Promise.allSettled(
-        batch.map(async (keyword) => {
-          try {
-            const [plainResult, hashtagResult] = await Promise.allSettled([
-              agent.app.bsky.feed.searchPosts({ q: keyword, limit: 25, sort: "latest" }),
-              agent.app.bsky.feed.searchPosts({ q: `#${keyword}`, limit: 25, sort: "latest" }),
-            ]);
-
-            if (plainResult.status === "rejected") {
-              const msg = plainResult.reason instanceof Error ? plainResult.reason.message : String(plainResult.reason);
-              feedErrors.push(`search("${keyword}"): ${msg}`);
-            }
-            if (hashtagResult.status === "rejected") {
-              const msg = hashtagResult.reason instanceof Error ? hashtagResult.reason.message : String(hashtagResult.reason);
-              feedErrors.push(`search("#${keyword}"): ${msg}`);
-            }
-
-            const posts = [
-              ...(plainResult.status === "fulfilled" ? plainResult.value.data.posts : []),
-              ...(hashtagResult.status === "fulfilled" ? hashtagResult.value.data.posts : []),
-            ];
-
-            const uniquePosts = [...new Map(posts.map((p) => [p.uri, p])).values()];
-            const dirtyAuthors: string[] = [];
-
-            for (const post of uniquePosts) {
-              const postText = (post.record as { text?: string }).text ?? "";
-              try {
-                // Use the post's actual Bluesky createdAt so timestamps reflect when the
-                // post was published, not when FeedForge's cron happened to find it.
-                const postCreatedAt = (post.record as { text?: string; createdAt?: string }).createdAt
-                  ?? new Date().toISOString();
-                await db
-                  .insert(indexedPostsTable)
-                  .values({
-                    uri: post.uri,
-                    cid: post.cid,
-                    author: post.author.did,
-                    text: postText,
-                    algoTags: algoTag,
-                    indexedAt: postCreatedAt,
-                    likes: post.likeCount ?? 0,
-                    reposts: post.repostCount ?? 0,
-                    replies: post.replyCount ?? 0,
-                    quotes: post.quoteCount ?? 0,
-                  })
-                  .onConflictDoUpdate({
-                    target: indexedPostsTable.uri,
-                    set: {
-                      algoTags: sql`CASE
-                        WHEN instr(',' || algo_tags || ',', ',' || ${algoTag} || ',') > 0
-                        THEN algo_tags
-                        ELSE algo_tags || ',' || ${algoTag}
-                      END`,
-                      likes: post.likeCount ?? 0,
-                      reposts: post.repostCount ?? 0,
-                      replies: post.replyCount ?? 0,
-                      quotes: post.quoteCount ?? 0,
-                      engagementSyncedAt: new Date().toISOString(),
-                    },
-                  });
-                dirtyAuthors.push(post.author.did);
-                feedIndexed++;
-              } catch (insertErr) {
-                const msg = insertErr instanceof Error ? insertErr.message : String(insertErr);
-                feedErrors.push(`insert(${post.uri.slice(-12)}): ${msg}`);
-                feedSkipped++;
-              }
-            }
-            // One batched D1 write for all authors in this keyword batch
-            // instead of one write per post (saves ~N-1 writes per batch)
-            if (dirtyAuthors.length > 0) {
-              await batchMarkAuthorsDirty(env, dirtyAuthors).catch(() => {});
-            }
-          } catch (searchErr) {
-            const msg = searchErr instanceof Error ? searchErr.message : String(searchErr);
-            console.error(`[indexer] Search failed — keyword "${keyword}" (feed: ${feed.recordName}):`, searchErr);
-            feedErrors.push(`search("${keyword}"): ${msg}`);
-          }
-        }),
-      );
-
-      if (i + CONCURRENCY < keywords.length) {
-        await new Promise(r => setTimeout(r, BATCH_DELAY_MS));
+    for (const keyword of kwSlice) {
+      try {
+        const res = await agent.app.bsky.feed.searchPosts({ q: keyword, limit: 25, sort: "latest" });
+        for (const p of res.data.posts) {
+          collectedPosts.set(p.uri, p);
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        feedErrors.push(`search("${keyword}"): ${msg}`);
       }
     }
 
-    console.log(
-      `[indexer] Feed "${feed.recordName}" — ${feedIndexed} indexed, ${feedSkipped} skipped, ${feedErrors.length} errors.`,
-    );
+    // Also pull recent posts from curated author allowlist if configured
+    for (const actor of [...compiledRule.allowedAuthorsSet].slice(0, 3)) {
+      try {
+        const res = await agent.getAuthorFeed({ actor, limit: 15, filter: "posts_no_replies" });
+        for (const item of res.data.feed) {
+          collectedPosts.set(item.post.uri, item.post);
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        feedErrors.push(`authorFeed("${actor}"): ${msg}`);
+      }
+    }
+
+    const writeStmts: D1PreparedStatement[] = [];
+    const dirtyAuthors: string[] = [];
+
+    for (const post of collectedPosts.values()) {
+      const record = post.record as Record<string, unknown> & { text?: string; createdAt?: string };
+      const postText = record?.text ?? "";
+      const trimmed = postText.trim();
+      const features = extractPostFeatures(record);
+
+      // Apply feed's exclude/media/lang/author filters (skip if author explicitly allowlisted without keywords)
+      if (
+        !evaluateFeedMatch(
+          postText.toLowerCase(),
+          trimmed.length,
+          post.author.did,
+          features,
+          compiledRule,
+        )
+      ) {
+        feedSkipped++;
+        continue;
+      }
+
+      const postCreatedAt = record?.createdAt ?? nowIso;
+
+      writeStmts.push(
+        env.DB.prepare(
+          `INSERT INTO indexed_posts
+             (uri, cid, author, text, algo_tags, indexed_at, likes, reposts, replies, quotes, langs, has_media, has_alt_text, is_reply, engagement_synced_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(uri) DO UPDATE SET
+             likes = MAX(likes, excluded.likes),
+             reposts = MAX(reposts, excluded.reposts),
+             replies = MAX(replies, excluded.replies),
+             quotes = MAX(quotes, excluded.quotes),
+             engagement_synced_at = excluded.engagement_synced_at`,
+        ).bind(
+          post.uri,
+          post.cid,
+          post.author.did,
+          postText,
+          algoTag,
+          postCreatedAt,
+          post.likeCount ?? 0,
+          post.repostCount ?? 0,
+          post.replyCount ?? 0,
+          post.quoteCount ?? 0,
+          features.langs,
+          features.hasMedia,
+          features.hasAltText,
+          features.isReply,
+          nowIso,
+        ),
+      );
+
+      writeStmts.push(
+        env.DB.prepare(
+          "INSERT OR IGNORE INTO post_tags (uri, tag, indexed_at) VALUES (?, ?, ?)",
+        ).bind(post.uri, algoTag, postCreatedAt),
+      );
+
+      dirtyAuthors.push(post.author.did);
+      feedIndexed++;
+    }
+
+    if (writeStmts.length > 0) {
+      const CHUNK = 90;
+      try {
+        for (let i = 0; i < writeStmts.length; i += CHUNK) {
+          const results = await env.DB.batch(writeStmts.slice(i, i + CHUNK));
+          for (const r of results) await recordD1Meta(env, r.meta, 1);
+        }
+        anyIndexed = true;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        feedErrors.push(`batchInsert: ${msg}`);
+      }
+    }
+
+    if (dirtyAuthors.length > 0) {
+      await batchMarkAuthorsDirty(env, dirtyAuthors).catch(() => {});
+    }
+
     allResults.push({
       feed: feed.recordName,
-      keywords: keywords.length,
+      keywords: includeKeywords.length,
       indexed: feedIndexed,
       skipped: feedSkipped,
       errors: feedErrors,
     });
-
-    if (feedIdx < feeds.length - 1) {
-      await new Promise(r => setTimeout(r, FEED_DELAY_MS));
-    }
   }
 
-  const totalIndexed = allResults.reduce((s, r) => s + r.indexed, 0);
-  const totalErrors = allResults.reduce((s, r) => s + r.errors.length, 0);
-  console.log(
-    `[indexer] Done — ${totalIndexed} posts across ${feeds.length} feeds, ${totalErrors} total errors.`,
-  );
+  if (anyIndexed) {
+    await refreshFeedStatsCache(env).catch(() => {});
+  }
 
   return allResults;
 }
 
 /**
- * Daily cleanup — deletes posts older than 7 days to prevent D1 filling up.
+ * Daily cleanup — deletes posts & tags older than 7 days using indexed_at index
+ * in bounded chunks so cleanup never trips D1 write caps.
  */
 export async function runCleanup(env: Env): Promise<void> {
-  const db = createDb(env.DB);
-  const result = await db.run(
-    sql`DELETE FROM indexed_posts WHERE indexed_at < datetime('now', '-7 days')`,
+  const cutoffIso = new Date(Date.now() - 7 * 86_400_000).toISOString();
+  const interactionCutoffIso = new Date(Date.now() - 14 * 86_400_000).toISOString();
+
+  const tagRes = await env.DB.prepare(
+    `DELETE FROM post_tags WHERE rowid IN (
+       SELECT rowid FROM post_tags WHERE indexed_at < ? LIMIT 2500
+     )`,
+  )
+    .bind(cutoffIso)
+    .run()
+    .catch(() => null);
+
+  const postRes = await env.DB.prepare(
+    `DELETE FROM indexed_posts WHERE id IN (
+       SELECT id FROM indexed_posts WHERE indexed_at < ? LIMIT 2500
+     )`,
+  )
+    .bind(cutoffIso)
+    .run()
+    .catch(() => null);
+
+  await env.DB.prepare(
+    `DELETE FROM feed_interactions WHERE id IN (
+       SELECT id FROM feed_interactions WHERE created_at < ? LIMIT 1000
+     )`,
+  )
+    .bind(interactionCutoffIso)
+    .run()
+    .catch(() => {});
+
+  await refreshFeedStatsCache(env).catch(() => {});
+
+  console.log(
+    `[cleanup] Deleted old tags=${tagRes?.meta?.changes ?? 0}, posts=${postRes?.meta?.changes ?? 0}`,
   );
-  console.log(`[cleanup] Deleted old posts. Changes: ${result.meta?.changes ?? 0}`);
 }

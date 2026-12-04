@@ -1,6 +1,8 @@
 import { Hono } from "hono";
-import { count, sql, eq, like, and } from "drizzle-orm";
-import { createDb, feedsTable, keywordsTable, indexedPostsTable } from "../db";
+import { sql, eq } from "drizzle-orm";
+import { createDb, feedsTable, keywordsTable } from "../db";
+import { getPublicAgent } from "../lib/bsky-session";
+import { recordD1Meta } from "../lib/d1-metrics";
 import type { Env } from "../index";
 
 const route = new Hono<{ Bindings: Env }>();
@@ -19,9 +21,15 @@ route.get("/stats/7day", async (c) => {
     ORDER BY day ASC
   `);
 
+  c.header("Cache-Control", "private, max-age=60");
   return c.json(rows);
 });
 
+/**
+ * Eliminates the old N+1 full-table LIKE '%keyword%' scans!
+ * Fetches up to 2,000 recent posts for THIS feed via `post_tags(tag, indexed_at)`
+ * in ONE query and computes keyword hit counts in memory.
+ */
 route.get("/feeds/:id/keyword-stats", async (c) => {
   const db = createDb(c.env.DB);
   const id = parseInt(c.req.param("id"), 10);
@@ -31,21 +39,32 @@ route.get("/feeds/:id/keyword-stats", async (c) => {
   if (!feed) return c.json({ error: "Feed not found" }, 404);
 
   const keywords = await db.select().from(keywordsTable).where(eq(keywordsTable.feedId, id));
+  if (keywords.length === 0) return c.json([]);
 
-  const stats = await Promise.all(
-    keywords.map(async (kw) => {
-      const [{ postCount }] = await db
-        .select({ postCount: count() })
-        .from(indexedPostsTable)
-        .where(
-          and(
-            like(indexedPostsTable.algoTags, `%${feed.recordName}%`),
-            like(indexedPostsTable.text, `%${kw.keyword}%`),
-          ),
-        );
+  const postsRes = await c.env.DB.prepare(
+    `SELECT p.text
+     FROM post_tags pt
+     JOIN indexed_posts p ON p.uri = pt.uri
+     WHERE pt.tag = ?
+     ORDER BY pt.indexed_at DESC
+     LIMIT 1500`,
+  )
+    .bind(feed.recordName)
+    .all<{ text: string }>();
+
+  await recordD1Meta(c.env, postsRes.meta, 1);
+  const texts = (postsRes.results ?? []).map((r) => r.text.toLowerCase());
+
+  const stats = keywords
+    .filter((k) => (k.kind ?? "include") !== "exclude")
+    .map((kw) => {
+      const term = kw.keyword.toLowerCase();
+      let postCount = 0;
+      for (const t of texts) {
+        if (t.includes(term)) postCount++;
+      }
       return { keyword: kw.keyword, postCount };
-    }),
-  );
+    });
 
   const total = stats.reduce((s, k) => s + k.postCount, 0);
   const result = stats
@@ -66,20 +85,26 @@ route.get("/feeds/:id/top-authors", async (c) => {
   const [feed] = await db.select().from(feedsTable).where(eq(feedsTable.id, id));
   if (!feed) return c.json({ error: "Feed not found" }, 404);
 
-  const rows = await db.all<{ did: string; post_count: number; latest_post_at: string }>(sql`
-    SELECT
-      author AS did,
-      COUNT(*) AS post_count,
-      MAX(indexed_at) AS latest_post_at
-    FROM indexed_posts
-    WHERE algo_tags LIKE ${"%" + feed.recordName + "%"}
-    GROUP BY author
-    ORDER BY post_count DESC
-    LIMIT 20
-  `);
+  const since7d = new Date(Date.now() - 7 * 86_400_000).toISOString();
+  const res = await c.env.DB.prepare(
+    `SELECT
+       p.author AS did,
+       COUNT(*) AS post_count,
+       MAX(p.indexed_at) AS latest_post_at
+     FROM post_tags pt
+     JOIN indexed_posts p ON p.uri = pt.uri
+     WHERE pt.tag = ? AND pt.indexed_at >= ?
+     GROUP BY p.author
+     ORDER BY post_count DESC
+     LIMIT 20`,
+  )
+    .bind(feed.recordName, since7d)
+    .all<{ did: string; post_count: number; latest_post_at: string }>();
+
+  await recordD1Meta(c.env, res.meta, 1);
 
   return c.json(
-    rows.map((r) => ({
+    (res.results ?? []).map((r) => ({
       did: r.did,
       postCount: Number(r.post_count),
       latestPostAt: r.latest_post_at,
@@ -96,19 +121,51 @@ route.get("/feeds/:id/hourly", async (c) => {
   if (!feed) return c.json({ error: "Feed not found" }, 404);
 
   const since24h = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+  const res = await c.env.DB.prepare(
+    `SELECT
+       strftime('%Y-%m-%dT%H:00:00', indexed_at) AS hour,
+       COUNT(*) AS count
+     FROM post_tags
+     WHERE tag = ? AND indexed_at >= ?
+     GROUP BY strftime('%Y-%m-%dT%H:00:00', indexed_at)
+     ORDER BY hour ASC`,
+  )
+    .bind(feed.recordName, since24h)
+    .all<{ hour: string; count: number }>();
 
-  const rows = await db.all<{ hour: string; count: number }>(sql`
-    SELECT
-      strftime('%Y-%m-%dT%H:00:00', indexed_at) AS hour,
-      COUNT(*) AS count
-    FROM indexed_posts
-    WHERE indexed_at >= ${since24h}
-      AND algo_tags LIKE ${"%" + feed.recordName + "%"}
-    GROUP BY strftime('%Y-%m-%dT%H:00:00', indexed_at)
-    ORDER BY hour ASC
-  `);
+  await recordD1Meta(c.env, res.meta, 1);
+  return c.json(res.results ?? []);
+});
 
-  return c.json(rows);
+route.get("/feeds/:id/interactions", async (c) => {
+  const db = createDb(c.env.DB);
+  const id = parseInt(c.req.param("id"), 10);
+  if (isNaN(id)) return c.json({ error: "Invalid feed ID" }, 400);
+
+  const [feed] = await db.select().from(feedsTable).where(eq(feedsTable.id, id));
+  if (!feed) return c.json({ error: "Feed not found" }, 404);
+
+  try {
+    const res = await c.env.DB.prepare(
+      `SELECT event, COUNT(*) AS cnt
+       FROM feed_interactions
+       WHERE feed_uri = ?
+       GROUP BY event`,
+    )
+      .bind(feed.recordName)
+      .all<{ event: string; cnt: number }>();
+
+    return c.json({
+      feedId: feed.id,
+      recordName: feed.recordName,
+      events: (res.results ?? []).map((r) => ({
+        event: r.event.split("#").pop() ?? r.event,
+        count: Number(r.cnt),
+      })),
+    });
+  } catch {
+    return c.json({ feedId: feed.id, recordName: feed.recordName, events: [] });
+  }
 });
 
 route.get("/bluesky/my-posts", async (c) => {
@@ -116,8 +173,7 @@ route.get("/bluesky/my-posts", async (c) => {
   if (!did) return c.json({ error: "FEEDGEN_PUBLISHER_DID not configured" }, 404);
 
   try {
-    const { AtpAgent } = await import("@atproto/api");
-    const agent = new AtpAgent({ service: "https://public.api.bsky.app" });
+    const agent = getPublicAgent();
     const cursor = c.req.query("cursor");
     const limit = Math.min(parseInt(c.req.query("limit") || "30", 10), 50);
 
@@ -170,11 +226,10 @@ route.get("/bluesky/best-time", async (c) => {
   if (!did) return c.json({ error: "FEEDGEN_PUBLISHER_DID not configured" }, 404);
 
   try {
-    const { AtpAgent } = await import("@atproto/api");
-    const agent = new AtpAgent({ service: "https://public.api.bsky.app" });
-
+    const agent = getPublicAgent();
     const posts: { createdAt: string; likes: number; reposts: number; replies: number }[] = [];
     let cursor: string | undefined;
+
     for (let page = 0; page < 2; page++) {
       const result = await agent.getAuthorFeed({ actor: did, limit: 50, cursor, filter: "posts_no_replies" });
       for (const item of result.data.feed) {
@@ -224,14 +279,20 @@ route.get("/bluesky/best-time", async (c) => {
       };
     });
 
-    const bestHour = hourly.reduce((best, slot) => slot.avgEngagement > best.avgEngagement ? slot : best, hourly[0]).hour;
-    const bestDay = Object.entries(byDay).reduce((best, [day, d]) => {
-      const avg = d.count > 0 ? d.totalEngagement / d.count : 0;
-      const bestAvg = best[1].count > 0 ? best[1].totalEngagement / best[1].count : 0;
-      return avg > bestAvg ? [day, d] : best;
-    }, ["0", byDay[0]] as [string, DayBucket]);
+    const bestHour = hourly.reduce(
+      (best, slot) => (slot.avgEngagement > best.avgEngagement ? slot : best),
+      hourly[0],
+    ).hour;
+    const bestDay = Object.entries(byDay).reduce(
+      (best, [day, d]) => {
+        const avg = d.count > 0 ? d.totalEngagement / d.count : 0;
+        const bestAvg = best[1].count > 0 ? best[1].totalEngagement / best[1].count : 0;
+        return avg > bestAvg ? [day, d] : best;
+      },
+      ["0", byDay[0]] as [string, DayBucket],
+    );
 
-    return c.json({ hourly, bestHour, bestDay: parseInt(bestDay[0]) });
+    return c.json({ hourly, bestHour, bestDay: parseInt(bestDay[0], 10) });
   } catch (err) {
     console.error("getBestTimeToPost failed:", err);
     return c.json({ error: "Failed to compute best time to post" }, 500);
@@ -243,9 +304,7 @@ route.get("/bluesky/hashtag-analysis", async (c) => {
   if (!did) return c.json({ error: "FEEDGEN_PUBLISHER_DID not configured" }, 404);
 
   try {
-    const { AtpAgent } = await import("@atproto/api");
-    const agent = new AtpAgent({ service: "https://public.api.bsky.app" });
-
+    const agent = getPublicAgent();
     const posts: { text: string; likes: number; reposts: number; replies: number; quotes: number }[] = [];
     let cursor: string | undefined;
     for (let page = 0; page < 3; page++) {
@@ -266,8 +325,14 @@ route.get("/bluesky/hashtag-analysis", async (c) => {
 
     const hashtagRegex = /#([a-zA-Z0-9_\u00C0-\u024F\u1E00-\u1EFF]+)/g;
     type HashtagStats = {
-      tag: string; postCount: number; totalLikes: number; totalReposts: number;
-      totalReplies: number; totalEngagement: number; avgEngagement: number; avgLikes: number;
+      tag: string;
+      postCount: number;
+      totalLikes: number;
+      totalReposts: number;
+      totalReplies: number;
+      totalEngagement: number;
+      avgEngagement: number;
+      avgLikes: number;
       topPost: { text: string; likes: number; reposts: number } | null;
     };
     const tagMap = new Map<string, HashtagStats>();
@@ -281,7 +346,17 @@ route.get("/bluesky/hashtag-analysis", async (c) => {
         if (seenInPost.has(tag)) continue;
         seenInPost.add(tag);
         if (!tagMap.has(tag)) {
-          tagMap.set(tag, { tag, postCount: 0, totalLikes: 0, totalReposts: 0, totalReplies: 0, totalEngagement: 0, avgEngagement: 0, avgLikes: 0, topPost: null });
+          tagMap.set(tag, {
+            tag,
+            postCount: 0,
+            totalLikes: 0,
+            totalReposts: 0,
+            totalReplies: 0,
+            totalEngagement: 0,
+            avgEngagement: 0,
+            avgLikes: 0,
+            topPost: null,
+          });
         }
         const s = tagMap.get(tag)!;
         s.postCount++;
@@ -295,13 +370,15 @@ route.get("/bluesky/hashtag-analysis", async (c) => {
       }
     }
 
-    const hashtags = [...tagMap.values()].map(s => ({
-      ...s,
-      avgEngagement: Math.round((s.totalEngagement / s.postCount) * 100) / 100,
-      avgLikes: Math.round((s.totalLikes / s.postCount) * 100) / 100,
-    })).sort((a, b) => b.avgEngagement - a.avgEngagement);
+    const hashtags = [...tagMap.values()]
+      .map((s) => ({
+        ...s,
+        avgEngagement: Math.round((s.totalEngagement / s.postCount) * 100) / 100,
+        avgLikes: Math.round((s.totalLikes / s.postCount) * 100) / 100,
+      }))
+      .sort((a, b) => b.avgEngagement - a.avgEngagement);
 
-    const postsWithHashtags = posts.filter(p => /#[a-zA-Z]/.test(p.text)).length;
+    const postsWithHashtags = posts.filter((p) => /#[a-zA-Z]/.test(p.text)).length;
     return c.json({ hashtags, totalPostsAnalyzed: posts.length, postsWithHashtags });
   } catch (err) {
     console.error("getHashtagAnalysis failed:", err);
@@ -314,8 +391,7 @@ route.get("/bluesky/profile", async (c) => {
   if (!publisherDid) return c.json({ error: "FEEDGEN_PUBLISHER_DID not configured" }, 404);
 
   try {
-    const { AtpAgent } = await import("@atproto/api");
-    const agent = new AtpAgent({ service: "https://public.api.bsky.app" });
+    const agent = getPublicAgent();
     const profile = await agent.getProfile({ actor: publisherDid });
     const p = profile.data;
     return c.json({
@@ -327,6 +403,7 @@ route.get("/bluesky/profile", async (c) => {
       followersCount: p.followersCount ?? 0,
       followsCount: p.followsCount ?? 0,
       postsCount: p.postsCount ?? 0,
+      verification: (p as unknown as { verification?: unknown }).verification ?? null,
     });
   } catch (err) {
     console.error("Failed to fetch Bluesky profile:", err);
@@ -340,8 +417,7 @@ route.get("/bluesky/feed-info/:recordName", async (c) => {
   if (!publisherDid) return c.json({ error: "FEEDGEN_PUBLISHER_DID not configured" }, 404);
 
   try {
-    const { AtpAgent } = await import("@atproto/api");
-    const agent = new AtpAgent({ service: "https://public.api.bsky.app" });
+    const agent = getPublicAgent();
     const feedUri = `at://${publisherDid}/app.bsky.feed.generator/${recordName}`;
     const info = await agent.app.bsky.feed.getFeedGenerator({ feed: feedUri });
     const v = info.data.view;
@@ -370,14 +446,18 @@ route.get("/feeds/:id/keyword-suggestions", async (c) => {
   const existingKeywords = await db.select().from(keywordsTable).where(eq(keywordsTable.feedId, id));
   const existingSet = new Set(existingKeywords.map((k) => k.keyword.toLowerCase()));
 
-  const posts = await db.all<{ text: string; likes: number; reposts: number }>(sql`
-    SELECT text, likes, reposts
-    FROM indexed_posts
-    WHERE algo_tags LIKE ${"%" + feed.recordName + "%"}
-    ORDER BY (likes + reposts * 2) DESC
-    LIMIT 2000
-  `);
+  const postsRes = await c.env.DB.prepare(
+    `SELECT p.text, p.likes, p.reposts
+     FROM post_tags pt
+     JOIN indexed_posts p ON p.uri = pt.uri
+     WHERE pt.tag = ?
+     ORDER BY pt.indexed_at DESC
+     LIMIT 1000`,
+  )
+    .bind(feed.recordName)
+    .all<{ text: string; likes: number; reposts: number }>();
 
+  const posts = postsRes.results ?? [];
   if (posts.length === 0) return c.json([]);
 
   const STOP = new Set([

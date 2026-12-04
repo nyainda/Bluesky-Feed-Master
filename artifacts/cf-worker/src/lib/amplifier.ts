@@ -19,6 +19,8 @@ export async function deleteAmplification(env: Env, id: number): Promise<void> {
   await env.DB.prepare("DELETE FROM amplification_queue WHERE id = ? AND status = 'pending'").bind(id).run();
 }
 
+import { getAuthenticatedAgent } from "./bsky-session";
+
 export async function runAmplifier(env: Env): Promise<void> {
   if (!env.BLUESKY_HANDLE || !env.BLUESKY_APP_PASSWORD) return;
 
@@ -34,9 +36,7 @@ export async function runAmplifier(env: Env): Promise<void> {
 
   console.log(`[amplifier] ${due.length} posts due for amplification`);
 
-  const { AtpAgent } = await import("@atproto/api");
-  const agent = new AtpAgent({ service: "https://bsky.social" });
-  await agent.login({ identifier: env.BLUESKY_HANDLE, password: env.BLUESKY_APP_PASSWORD });
+  const agent = await getAuthenticatedAgent(env);
 
   for (const row of due) {
     try {

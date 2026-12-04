@@ -11,6 +11,11 @@ import xrpcRoute from "./routes/xrpc";
 import cronSettingsRoute from "./routes/cron-settings";
 import syndicationRoute from "./routes/syndication";
 import followSettingsRoute from "./routes/follow-settings";
+import mcpRoute from "./routes/mcp";
+import { requireAdminAuth } from "./middleware/auth";
+import { getAuthenticatedAgent, getPublicAgent } from "./lib/bsky-session";
+import { refreshFeedStatsCache, runPostTagsBackfill } from "./lib/d1-metrics";
+import { dispatchCronTick } from "./cron";
 import { runIndexer } from "./lib/indexer";
 import { runJetstreamIndexer } from "./lib/jetstream";
 import { precomputeFeedRankings } from "./lib/feed-ranking";
@@ -25,6 +30,7 @@ export interface Env {
   FEEDGEN_PUBLISHER_DID: string;
   BLUESKY_HANDLE: string;
   BLUESKY_APP_PASSWORD: string;
+  ADMIN_API_KEY?: string;
 }
 
 const app = new Hono<{ Bindings: Env }>();
@@ -34,18 +40,36 @@ app.use(
   cors({
     origin: "*",
     allowMethods: ["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
-    allowHeaders: ["Content-Type", "Authorization"],
+    allowHeaders: ["Content-Type", "Authorization", "X-API-Key", "Mcp-Session-Id"],
+    exposeHeaders: ["Mcp-Session-Id"],
   }),
 );
 
-app.get("/api/healthz", (c) => c.json({ status: "ok", runtime: "cloudflare-workers" }));
+// Guard administrative & workspace routes when ADMIN_API_KEY secret is configured
+app.use("/api/*", requireAdminAuth);
+app.use("/mcp", requireAdminAuth);
 
-// Migration endpoint — idempotent table setup
+app.get("/api/healthz", (c) => c.json({ status: "ok", runtime: "cloudflare-workers", version: "2.0.0" }));
+
+app.get("/api/auth/status", (c) =>
+  c.json({
+    authRequired: Boolean(c.env.ADMIN_API_KEY?.trim()),
+  }),
+);
+
+app.post("/api/auth/verify", (c) =>
+  c.json({
+    ok: true,
+    authenticated: true,
+    authRequired: Boolean(c.env.ADMIN_API_KEY?.trim()),
+  }),
+);
+
+// Migration endpoint — idempotent table, column & index setup
 app.post("/api/admin/migrate", async (c) => {
   try {
     const db = c.env.DB;
     await db.prepare("CREATE TABLE IF NOT EXISTS follower_snapshots (id INTEGER PRIMARY KEY AUTOINCREMENT, followers_count INTEGER NOT NULL, follows_count INTEGER NOT NULL, posts_count INTEGER NOT NULL, recorded_at TEXT NOT NULL DEFAULT (datetime('now')))").run();
-    // Drop old scheduled_posts if it has wrong schema (thread_posts / posted_at columns), then recreate
     const tableInfo = await db.prepare("PRAGMA table_info(scheduled_posts)").all();
     const cols = (tableInfo.results as Array<{ name: string }>).map(r => r.name);
     if (cols.includes("thread_posts") || cols.includes("posted_at")) {
@@ -68,9 +92,44 @@ app.post("/api/admin/migrate", async (c) => {
     await db.prepare("CREATE UNIQUE INDEX IF NOT EXISTS feed_ranked_posts_feed_post_unique ON feed_ranked_posts (feed_id, post_uri)").run();
     await db.prepare("CREATE INDEX IF NOT EXISTS idx_feed_ranked_posts_feed_rank ON feed_ranked_posts (feed_id, rank)").run();
     await db.prepare("CREATE INDEX IF NOT EXISTS idx_feed_ranked_posts_post_uri ON feed_ranked_posts (post_uri)").run();
-    // Add avatar_url column to feeds if not present (safe re-run)
-    try { await db.prepare("ALTER TABLE feeds ADD COLUMN avatar_url TEXT").run(); } catch { /* already exists */ }
-    return c.json({ ok: true, message: "Migration applied successfully" });
+
+    // V2 optimization & rule-engine columns, normalized post_tags, stats cache, interactions & D1 budget telemetry
+    const alterStatements = [
+      "ALTER TABLE feeds ADD COLUMN avatar_url TEXT",
+      "ALTER TABLE feeds ADD COLUMN ranking_mode TEXT NOT NULL DEFAULT 'balanced'",
+      "ALTER TABLE feeds ADD COLUMN filter_config_json TEXT NOT NULL DEFAULT '{}'",
+      "ALTER TABLE keywords ADD COLUMN kind TEXT NOT NULL DEFAULT 'include'",
+      "ALTER TABLE indexed_posts ADD COLUMN langs TEXT NOT NULL DEFAULT ''",
+      "ALTER TABLE indexed_posts ADD COLUMN has_media INTEGER NOT NULL DEFAULT 0",
+      "ALTER TABLE indexed_posts ADD COLUMN has_alt_text INTEGER NOT NULL DEFAULT 0",
+      "ALTER TABLE indexed_posts ADD COLUMN is_reply INTEGER NOT NULL DEFAULT 0",
+    ];
+    for (const stmt of alterStatements) {
+      try {
+        await db.prepare(stmt).run();
+      } catch {
+        // Column already exists
+      }
+    }
+
+    await db.prepare("CREATE INDEX IF NOT EXISTS idx_indexed_posts_uri ON indexed_posts(uri)").run();
+    await db.prepare("CREATE INDEX IF NOT EXISTS idx_indexed_posts_indexed_at ON indexed_posts(indexed_at DESC)").run();
+    await db.prepare("CREATE INDEX IF NOT EXISTS idx_indexed_posts_author ON indexed_posts(author)").run();
+    await db.prepare("CREATE INDEX IF NOT EXISTS idx_unfollow_queue_status ON unfollow_scheduled_queue(status, id)").run();
+    await db.prepare("CREATE INDEX IF NOT EXISTS idx_auto_follow_queue_status ON auto_follow_queue(status, id)").run();
+
+    await db.prepare("CREATE TABLE IF NOT EXISTS post_tags (uri TEXT NOT NULL, tag TEXT NOT NULL, indexed_at TEXT NOT NULL, PRIMARY KEY (uri, tag)) WITHOUT ROWID").run();
+    await db.prepare("CREATE INDEX IF NOT EXISTS idx_post_tags_tag_indexed ON post_tags(tag, indexed_at DESC)").run();
+    await db.prepare("CREATE TABLE IF NOT EXISTS feed_stats_cache (feed_id INTEGER PRIMARY KEY, record_name TEXT NOT NULL, post_count INTEGER NOT NULL DEFAULT 0, posts_last_1h INTEGER NOT NULL DEFAULT 0, posts_last_24h INTEGER NOT NULL DEFAULT 0, last_indexed_at TEXT, updated_at TEXT NOT NULL DEFAULT (datetime('now')))").run();
+    await db.prepare("CREATE TABLE IF NOT EXISTS feed_interactions (id INTEGER PRIMARY KEY AUTOINCREMENT, feed_uri TEXT NOT NULL, item_uri TEXT NOT NULL, event TEXT NOT NULL, feed_context TEXT, req_id TEXT, actor_did TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')))").run();
+    await db.prepare("CREATE INDEX IF NOT EXISTS idx_feed_interactions_feed ON feed_interactions(feed_uri, created_at DESC)").run();
+    await db.prepare("CREATE INDEX IF NOT EXISTS idx_feed_interactions_item ON feed_interactions(item_uri)").run();
+    await db.prepare("CREATE TABLE IF NOT EXISTS d1_budget_daily (day TEXT PRIMARY KEY, rows_read INTEGER NOT NULL DEFAULT 0, rows_written INTEGER NOT NULL DEFAULT 0, queries INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT (datetime('now')))").run();
+
+    const backfill = await runPostTagsBackfill(c.env, 500);
+    await refreshFeedStatsCache(c.env);
+
+    return c.json({ ok: true, message: "Migration V2 applied successfully", backfill });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return c.json({ ok: false, error: message }, 500);
@@ -83,9 +142,78 @@ app.get("/api/config/status", (c) =>
     FEEDGEN_PUBLISHER_DID: Boolean(c.env.FEEDGEN_PUBLISHER_DID),
     BLUESKY_HANDLE: Boolean(c.env.BLUESKY_HANDLE),
     BLUESKY_APP_PASSWORD: Boolean(c.env.BLUESKY_APP_PASSWORD),
+    ADMIN_API_KEY: Boolean(c.env.ADMIN_API_KEY?.trim()),
     DATABASE_URL: true,
+    hostname: c.env.FEEDGEN_HOSTNAME || null,
+    publisherDid: c.env.FEEDGEN_PUBLISHER_DID || null,
+    handle: c.env.BLUESKY_HANDLE || null,
   }),
 );
+
+app.post("/api/admin/test-connection", async (c) => {
+  const start = Date.now();
+  const report: Record<string, unknown> = {
+    db: false,
+    publicApi: false,
+    blueskyAuth: false,
+    handle: c.env.BLUESKY_HANDLE || null,
+    did: c.env.FEEDGEN_PUBLISHER_DID || null,
+    hostname: c.env.FEEDGEN_HOSTNAME || null,
+  };
+
+  try {
+    await c.env.DB.prepare("SELECT 1 AS ok").first();
+    report.db = true;
+  } catch (err) {
+    report.dbError = err instanceof Error ? err.message : String(err);
+  }
+
+  try {
+    const pub = getPublicAgent();
+    if (c.env.BLUESKY_HANDLE) {
+      const profile = await pub.getProfile({ actor: c.env.BLUESKY_HANDLE });
+      report.resolvedDid = profile.data.did;
+    }
+    report.publicApi = true;
+  } catch (err) {
+    report.publicApiError = err instanceof Error ? err.message : String(err);
+  }
+
+  if (c.env.BLUESKY_HANDLE && c.env.BLUESKY_APP_PASSWORD) {
+    try {
+      const agent = await getAuthenticatedAgent(c.env, false);
+      report.blueskyAuth = Boolean(agent.session?.did);
+      report.sessionDid = agent.session?.did ?? null;
+    } catch (err) {
+      report.blueskyAuthError = err instanceof Error ? err.message : String(err);
+    }
+  }
+
+  return c.json({
+    ok: Boolean(report.db && report.publicApi),
+    latencyMs: Date.now() - start,
+    ...report,
+  });
+});
+
+app.post("/api/admin/backfill-post-tags", async (c) => {
+  try {
+    const result = await runPostTagsBackfill(c.env, 800);
+    await refreshFeedStatsCache(c.env);
+    return c.json({ ok: true, ...result });
+  } catch (err) {
+    return c.json({ ok: false, error: err instanceof Error ? err.message : String(err) }, 500);
+  }
+});
+
+app.post("/api/admin/cron-tick", async (c) => {
+  try {
+    const res = await dispatchCronTick(c.env);
+    return c.json({ ok: true, ...res });
+  } catch (err) {
+    return c.json({ ok: false, error: err instanceof Error ? err.message : String(err) }, 500);
+  }
+});
 
 // Firehose status stub — CF Worker indexes via scheduled cron, not WebSocket
 app.get("/api/firehose/status", (c) =>
@@ -323,41 +451,6 @@ app.post("/api/admin/retry-failed-unfollows", async (c) => {
   }
 });
 
-// Follow queue status — counts by status so the UI can show drain progress
-app.get("/api/auto-follow/queue-status", async (c) => {
-  try {
-    const rows = await c.env.DB.prepare(
-      `SELECT status, count(*) as n FROM auto_follow_queue GROUP BY status`,
-    ).all();
-    const counts: Record<string, number> = {};
-    for (const row of (rows.results as Array<{ status: string; n: number }>)) {
-      counts[row.status] = Number(row.n);
-    }
-    const pending = counts["pending"] ?? 0;
-    const processing = counts["processing"] ?? 0;
-    const done = counts["done"] ?? 0;
-    const failed = counts["failed"] ?? 0;
-    const total = pending + processing + done + failed;
-    const estimatedMinutesLeft = Math.ceil((pending + processing) / 40) * 3;
-    return c.json({ ok: true, pending: pending + processing, done, failed, total, estimatedMinutesLeft });
-  } catch (err) {
-    return c.json({ ok: false, pending: 0, done: 0, failed: 0, total: 0, estimatedMinutesLeft: 0, error: err instanceof Error ? err.message : String(err) });
-  }
-});
-
-// Clear completed follow queue entries (done / failed) to reset the progress bar
-app.post("/api/auto-follow/queue-clear", async (c) => {
-  try {
-    const result = await c.env.DB.prepare(
-      `DELETE FROM auto_follow_queue WHERE status IN ('done', 'failed')`,
-    ).run();
-    const deleted = (result.meta as { changes?: number })?.changes ?? 0;
-    return c.json({ ok: true, deleted });
-  } catch (err) {
-    return c.json({ ok: false, error: err instanceof Error ? err.message : String(err) }, 500);
-  }
-});
-
 // Reset Jetstream cursor — clears the stored cursor so the next cron tick
 // reconnects from "now" instead of the stalled backlog position.
 app.post("/api/admin/reset-jetstream", async (c) => {
@@ -403,6 +496,7 @@ app.route("/api", cronSettingsRoute);
 app.route("/api", syndicationRoute);
 app.route("/api", followSettingsRoute);
 app.route("/", xrpcRoute);
+app.route("/", mcpRoute);
 
 // ── Cron health endpoint ──────────────────────────────────────────────────────
 // Exposes last cron tick time and scan-in-progress state so the dashboard can
@@ -411,10 +505,10 @@ app.get("/api/admin/cron-health", async (c) => {
   try {
     const rows = await c.env.DB.prepare(
       `SELECT key, value FROM cron_settings WHERE key IN (
-        'last_cron_tick','auto_unfollow_scan_cursor','auto_unfollow_last_run',
+        'last_cron_tick','cron_last_slot','auto_unfollow_scan_cursor','auto_unfollow_last_run',
         'auto_unfollow_scan_pages_done','jetstream_cursor','jetstream_last_indexed',
         'jetstream_last_events','jetstream_last_run','jetstream_last_followers',
-        'jetstream_do_last_ping'
+        'jetstream_do_last_ping','post_tags_backfill_cursor'
       )`
     ).all<{ key: string; value: string }>();
 
@@ -426,7 +520,6 @@ app.get("/api/admin/cron-health", async (c) => {
       ? Date.now() - new Date(lastTick).getTime() < 6 * 60 * 1000
       : false;
 
-    // Jetstream cursor is Unix microseconds — convert to ms for lag calculation
     const jetstreamCursorUs = kv["jetstream_cursor"] ? Number(kv["jetstream_cursor"]) : null;
     const jetstreamCursorMs = jetstreamCursorUs ? Math.round(jetstreamCursorUs / 1_000) : null;
     const jetstreamLagSeconds = jetstreamCursorMs
@@ -436,18 +529,18 @@ app.get("/api/admin/cron-health", async (c) => {
     const lastJetstreamRun = kv["jetstream_last_run"] ?? null;
     const lastEvents = parseInt(kv["jetstream_last_events"] ?? "0", 10) || 0;
 
-    // Stalled: last run was >10 min ago (two missed cron ticks)
     const stalled = lastJetstreamRun
       ? Date.now() - new Date(lastJetstreamRun).getTime() > 10 * 60 * 1000
       : true;
 
-    // Cap warning: if lastEvents hit MAX_EVENTS (5000), the 20s window may be
-    // too short for current firehose volume — consider increasing COLLECT_MS
-    const cappedAtMaxEvents = lastEvents >= 5_000;
+    const cappedAtMaxEvents = lastEvents >= 10_000;
 
     return c.json({
       ok: true,
+      active: !stalled,
       lastCronTick: lastTick,
+      lastSlot: kv["cron_last_slot"] ?? null,
+      backfillCursor: kv["post_tags_backfill_cursor"] ?? null,
       isHealthy,
       scanInProgress: (kv["auto_unfollow_scan_cursor"] ?? "") !== "",
       scanPagesDone: parseInt(kv["auto_unfollow_scan_pages_done"] ?? "0", 10) || 0,
@@ -461,6 +554,8 @@ app.get("/api/admin/cron-health", async (c) => {
         stalled,
         cappedAtMaxEvents,
         lastFollowers: parseInt(kv["jetstream_last_followers"] ?? "0", 10) || 0,
+        doConnected: false,
+        doLastPing: kv["jetstream_do_last_ping"] ?? null,
       },
     });
   } catch (err) {

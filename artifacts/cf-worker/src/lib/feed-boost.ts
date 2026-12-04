@@ -14,6 +14,7 @@
 import { AtpAgent, RichText } from "@atproto/api";
 import { createDb, feedsTable } from "../db";
 import { eq } from "drizzle-orm";
+import { getAuthenticatedAgent } from "./bsky-session";
 import type { Env } from "../index";
 
 export interface FeedBoostSettings {
@@ -108,8 +109,7 @@ export async function runFeedBoost(env: Env): Promise<void> {
 
     try {
       if (!agent) {
-        agent = new AtpAgent({ service: "https://bsky.social" });
-        await agent.login({ identifier: env.BLUESKY_HANDLE, password: env.BLUESKY_APP_PASSWORD });
+        agent = await getAuthenticatedAgent(env);
       }
 
       const rt = new RichText({ text });

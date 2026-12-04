@@ -1,508 +1,566 @@
-import { useState, useRef, useEffect } from "react";
-import {
-  useGetStatsOverview, useGetRecentActivity, useGetTopFeeds,
-  useGetFirehoseStatus, useGetBlueskyProfile, useGet7DayActivity,
-  customFetch,
-} from "@workspace/api-client-react";
-import { useQuery } from "@tanstack/react-query";
-import { motion } from "framer-motion";
-import { AreaChart, Area, BarChart, Bar, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer } from "recharts";
-import { Wifi, WifiOff, Activity, Rss, FileText, Clock, TrendingUp, TrendingDown, Users, Zap, ExternalLink, ArrowUpRight, Radio } from "lucide-react";
-import { format, formatDistanceToNow } from "date-fns";
+import { useState } from "react";
 import { Link } from "wouter";
+import { useQueryClient } from "@tanstack/react-query";
+import {
+  useGet7DayActivity,
+  useGetBlueskyProfile,
+  useGetD1Budget,
+  useGetStatsOverview,
+  useGetStatsPulse,
+  useGetTopPosts,
+  useListFeeds,
+  useSnapshotFollowers,
+} from "@workspace/api-client-react";
+import {
+  Area,
+  AreaChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from "recharts";
+import { toast } from "sonner";
+import {
+  Activity,
+  ArrowRight,
+  Camera,
+  CheckCircle2,
+  Database,
+  ExternalLink,
+  Flame,
+  Heart,
+  Layers,
+  PenSquare,
+  RefreshCw,
+  Repeat2,
+  Sliders,
+  Sparkles,
+  Users,
+  Zap,
+} from "lucide-react";
+import PageHeader from "@/components/PageHeader";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
+import { apiJson } from "@/lib/auth";
+import { atUriToBskyPostUrl, formatCompact, splitAlgoTags, timeAgo } from "@/lib/format";
 import { cn } from "@/lib/utils";
 
-function formatUptime(seconds: number) {
-  const h = Math.floor(seconds / 3600);
-  const m = Math.floor((seconds % 3600) / 60);
-  const d = Math.floor(h / 24);
-  if (d > 0) return `${d}d ${h % 24}h`;
-  if (h > 0) return `${h}h ${m}m`;
-  return `${m}m`;
-}
-
-function formatHour(iso: string) {
-  try { return format(new Date(iso), "HH:mm"); } catch { return iso; }
-}
-function formatDay(iso: string) {
-  try { return format(new Date(iso), "MMM d"); } catch { return iso; }
-}
-
-function tooltipStyle() {
-  return {
-    contentStyle: {
-      background: "hsl(240 8% 6%)",
-      border: "1px solid hsl(240 4% 14%)",
-      borderRadius: "10px",
-      fontSize: "11px",
-      color: "hsl(0 0% 97%)",
-      boxShadow: "0 16px 40px hsl(240 10% 2% / .8)",
-      padding: "8px 12px",
-    },
-    cursor: { stroke: "hsl(210 100% 62% / .25)", strokeWidth: 1 },
-  };
-}
-
-function StatCard({ label, value, icon: Icon, sub, trend, accent = false, delay = 0 }: {
-  label: string; value: string | number; icon: React.ElementType;
-  sub?: string; trend?: "up" | "down" | null; accent?: boolean; delay?: number;
-}) {
-  return (
-    <motion.div
-      initial={{ opacity: 0, y: 12 }}
-      animate={{ opacity: 1, y: 0 }}
-      transition={{ delay, duration: 0.3 }}
-      className={cn(
-        "relative bg-card border border-card-border rounded-xl p-5 overflow-hidden group",
-        "hover:shadow-md transition-all duration-200 hover:-translate-y-px",
-      )}
-    >
-      <div className={cn(
-        "absolute inset-0 opacity-0 group-hover:opacity-100 transition-opacity duration-300 rounded-xl",
-        accent ? "bg-gradient-to-br from-primary/4 to-transparent" : "bg-gradient-to-br from-muted/60 to-transparent",
-      )} />
-      <div className="relative">
-        <div className="flex items-start justify-between mb-4">
-          <div className={cn(
-            "w-9 h-9 rounded-lg flex items-center justify-center",
-            accent ? "bg-primary/10 ring-1 ring-primary/15" : "bg-muted ring-1 ring-border",
-          )}>
-            <Icon className={cn("w-4 h-4", accent ? "text-primary" : "text-muted-foreground")} />
-          </div>
-          {trend && (
-            <div className={cn(
-              "flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full",
-              trend === "up" ? "text-emerald-600 bg-emerald-500/10" : "text-red-500 bg-red-500/10",
-            )}>
-              {trend === "up" ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />}
-            </div>
-          )}
-        </div>
-        <div className="text-2xl font-bold text-foreground tabular-nums tracking-tight">{value}</div>
-        <div className="text-xs text-muted-foreground mt-1 font-medium">{label}</div>
-        {sub && <div className="text-xs text-muted-foreground/50 mt-0.5">{sub}</div>}
-      </div>
-    </motion.div>
-  );
-}
-
-function ProfileBanner() {
-  const { data: profile } = useGetBlueskyProfile({
-    query: { retry: false, queryKey: ["profile-dashboard"] },
-  });
-  if (!profile) return (
-    <div className="mb-6 h-24 bg-card border border-card-border rounded-xl animate-pulse" />
-  );
-  return (
-    <motion.div
-      initial={{ opacity: 0, y: -6 }}
-      animate={{ opacity: 1, y: 0 }}
-      className="mb-6 bg-card border border-card-border rounded-xl p-4 md:p-5"
-    >
-      <div className="flex items-center gap-3 md:gap-5">
-        {profile.avatar ? (
-          <img src={profile.avatar} alt={profile.handle} className="w-12 h-12 md:w-14 md:h-14 rounded-full ring-2 ring-border flex-shrink-0 object-cover" />
-        ) : (
-          <div className="w-12 h-12 md:w-14 md:h-14 rounded-full bg-primary/15 border border-primary/20 flex items-center justify-center text-primary text-xl font-bold flex-shrink-0">
-            {(profile.displayName || profile.handle)[0].toUpperCase()}
-          </div>
-        )}
-        <div className="flex-1 min-w-0">
-          <div className="text-base font-bold text-foreground leading-tight">{profile.displayName || profile.handle}</div>
-          <div className="text-sm text-muted-foreground">@{profile.handle}</div>
-          {profile.description && (
-            <div className="text-xs text-muted-foreground/60 mt-0.5 truncate max-w-xs hidden sm:block">{profile.description}</div>
-          )}
-        </div>
-        <div className="hidden sm:flex gap-5 md:gap-8 flex-shrink-0">
-          {[
-            { label: "Followers", value: profile.followersCount },
-            { label: "Following", value: profile.followsCount },
-            { label: "Posts", value: profile.postsCount },
-          ].map(({ label, value }) => (
-            <div key={label} className="text-center">
-              <div className="text-lg md:text-xl font-bold text-foreground tabular-nums">{value.toLocaleString()}</div>
-              <div className="text-xs text-muted-foreground">{label}</div>
-            </div>
-          ))}
-        </div>
-        <a
-          href={`https://bsky.app/profile/${profile.handle}`}
-          target="_blank"
-          rel="noreferrer"
-          className="flex-shrink-0 p-2 rounded-lg text-muted-foreground hover:text-foreground hover:bg-muted/60 transition-colors"
-        >
-          <ArrowUpRight className="w-4 h-4" />
-        </a>
-      </div>
-      {/* Mobile stats */}
-      <div className="flex gap-4 mt-3 pt-3 border-t border-border sm:hidden">
-        {[
-          { label: "Followers", value: profile.followersCount },
-          { label: "Following", value: profile.followsCount },
-          { label: "Posts", value: profile.postsCount },
-        ].map(({ label, value }) => (
-          <div key={label} className="text-center flex-1">
-            <div className="text-base font-bold text-foreground tabular-nums">{value.toLocaleString()}</div>
-            <div className="text-[10px] text-muted-foreground">{label}</div>
-          </div>
-        ))}
-      </div>
-    </motion.div>
-  );
-}
-
-const SPARKLINE_MAX = 20;
-
-function usePostsPerMin(postsIndexedTotal: number | undefined) {
-  const prevRef = useRef<{ total: number; ts: number } | null>(null);
-  const [rate, setRate] = useState(0);
-  const [sparkline, setSparkline] = useState<{ t: number; v: number }[]>([]);
-
-  useEffect(() => {
-    if (postsIndexedTotal == null) return;
-    const now = Date.now();
-    if (prevRef.current) {
-      const deltaPosts = postsIndexedTotal - prevRef.current.total;
-      const deltaMinutes = (now - prevRef.current.ts) / 60_000;
-      const ppm = deltaMinutes > 0 ? Math.round(deltaPosts / deltaMinutes) : 0;
-      setRate(ppm);
-      setSparkline(prev => {
-        const next = [...prev, { t: now, v: ppm }];
-        return next.slice(-SPARKLINE_MAX);
-      });
-    }
-    prevRef.current = { total: postsIndexedTotal, ts: now };
-  }, [postsIndexedTotal]);
-
-  return { rate, sparkline };
-}
-
-interface CronHealth {
-  ok: boolean;
-  lastCronTick: string | null;
-  isHealthy: boolean;
-  scanInProgress: boolean;
-  scanPagesDone: number;
-  lastScanCompleted: string | null;
-  jetstream: {
-    lastRun: string | null;
-    lastIndexed: number;
-    lastEvents: number;
-    lastFollowers: number;
-    cursorMs: number | null;
-    lagSeconds: number | null;
-    active: boolean;
-    doLastPing: string | null;
-    doConnected: boolean;
-  };
-}
-
-function formatLag(seconds: number | null) {
-  if (seconds == null) return "—";
-  if (seconds < 60) return `${seconds}s`;
-  if (seconds < 3600) return `${Math.round(seconds / 60)}m`;
-  return `${Math.round(seconds / 3600)}h`;
-}
+const RANK_MODE_LABEL: Record<string, { label: string; color: string }> = {
+  balanced: { label: "Balanced", color: "bg-sky-500/10 text-sky-600 dark:text-sky-400 border-sky-500/20" },
+  velocity: { label: "Velocity", color: "bg-violet-500/10 text-violet-600 dark:text-violet-400 border-violet-500/20" },
+  chronological: { label: "Chronological", color: "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20" },
+  curated: { label: "Curated", color: "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20" },
+};
 
 export default function Dashboard() {
-  const { data: overview, isLoading } = useGetStatsOverview();
-  const { data: activity } = useGetRecentActivity();
+  const queryClient = useQueryClient();
+  const [triggeringIndex, setTriggeringIndex] = useState(false);
+
+  const { data: overview, isLoading: loadingOverview } = useGetStatsOverview();
+  const { data: feeds } = useListFeeds();
+  const { data: pulse } = useGetStatsPulse();
+  const { data: budget } = useGetD1Budget({ days: 7 });
   const { data: activity7d } = useGet7DayActivity();
-  const { data: topFeeds } = useGetTopFeeds();
-  const { data: firehose } = useGetFirehoseStatus({ query: { refetchInterval: 5000, queryKey: ["firehose-dash"] } });
-  const { data: cronHealth } = useQuery<CronHealth>({
-    queryKey: ["cron-health"],
-    queryFn: () => customFetch("/api/admin/cron-health"),
-    refetchInterval: 15_000,
-    staleTime: 10_000,
+  const { data: profile } = useGetBlueskyProfile();
+  const { data: topPostsData = [] } = useGetTopPosts({ limit: 5, sortBy: "likes" });
+
+  const snapshotMut = useSnapshotFollowers({
+    mutation: {
+      onSuccess: () => {
+        toast.success("Follower snapshot recorded");
+        queryClient.invalidateQueries({ queryKey: ["/api/bluesky/follower-growth"] });
+      },
+      onError: (err) => toast.error(`Snapshot failed: ${String(err)}`),
+    },
   });
 
-  const { rate: postsPerMin, sparkline } = usePostsPerMin(firehose?.postsIndexedTotal);
+  async function handleTriggerIndex() {
+    setTriggeringIndex(true);
+    try {
+      const res = await apiJson<{ ok: boolean; message?: string }>("/api/admin/trigger-index", {
+        method: "POST",
+      });
+      toast.success(res.message || "Indexing started in background");
+      setTimeout(() => {
+        queryClient.invalidateQueries();
+      }, 2500);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to trigger index");
+    } finally {
+      setTriggeringIndex(false);
+    }
+  }
 
-  const chart24h = (activity || []).map(b => ({ time: formatHour(b.hour), posts: b.count }));
-  const chart7d = (activity7d || []).map(b => ({ day: formatDay(b.day), posts: b.count }));
-  const totalForFeeds = (topFeeds || []).reduce((s, f) => s + f.postCount, 0);
+  const readPct = budget?.today?.readPct ?? pulse?.budget?.readPct ?? 0;
+  const writePct = budget?.today?.writePct ?? pulse?.budget?.writePct ?? 0;
+  const rowsRead = budget?.today?.rowsRead ?? pulse?.budget?.rowsRead ?? 0;
+  const rowsWritten = budget?.today?.rowsWritten ?? pulse?.budget?.rowsWritten ?? 0;
 
   return (
-    <div className="px-4 py-5 md:px-8 md:py-8 max-w-7xl mx-auto">
-      <motion.div initial={{ opacity: 0, y: -6 }} animate={{ opacity: 1, y: 0 }} className="mb-5">
-        <h1 className="text-xl md:text-2xl font-bold text-foreground tracking-tight">Dashboard</h1>
-        <p className="text-muted-foreground text-sm mt-0.5">Real-time overview of your Bluesky feed generator</p>
-      </motion.div>
-
-      <ProfileBanner />
-
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 md:gap-4 mb-5 md:mb-6">
-        {isLoading ? (
-          Array.from({ length: 4 }).map((_, i) => (
-            <div key={i} className="bg-card border border-card-border rounded-xl p-5 h-28 animate-pulse" />
-          ))
-        ) : (
+    <div className="space-y-6">
+      <PageHeader
+        eyebrow="ATProto Operations Center"
+        title="Command Center"
+        description="Real-time overview of custom Bluesky feeds, Jetstream indexing velocity, and Cloudflare D1 budget health."
+        badge={
+          <Badge
+            variant="outline"
+            className={cn(
+              "gap-1.5 font-mono text-xs",
+              pulse?.cron?.isHealthy
+                ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                : "border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400",
+            )}
+          >
+            <span
+              className={cn(
+                "h-2 w-2 rounded-full",
+                pulse?.cron?.isHealthy ? "bg-emerald-500 animate-pulse" : "bg-amber-500",
+              )}
+            />
+            {pulse?.cron?.isHealthy ? "Cron Healthy" : "Cron Idle"}
+          </Badge>
+        }
+        actions={
           <>
-            <StatCard label="Total Feeds" value={overview?.totalFeeds ?? 0} icon={Rss}
-              sub={`${overview?.activeFeeds ?? 0} active`} accent delay={0} />
-            <StatCard label="Posts Indexed" value={(overview?.totalPosts ?? 0).toLocaleString()} icon={FileText}
-              sub={`${overview?.postsLast1h ?? 0} last hour`} delay={0.05} />
-            <StatCard label="Posts 24h" value={(overview?.postsLast24h ?? 0).toLocaleString()} icon={Activity}
-              trend={overview && overview.postsLast24h > 0 ? "up" : null} delay={0.1} />
-            <StatCard label="Uptime" value={formatUptime(overview?.uptime ?? 0)} icon={Clock}
-              sub="continuously running" delay={0.15} />
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => snapshotMut.mutate()}
+              disabled={snapshotMut.isPending}
+              className="gap-1.5"
+            >
+              <Camera className="h-3.5 w-3.5" />
+              Snapshot
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={handleTriggerIndex}
+              disabled={triggeringIndex}
+              className="gap-1.5"
+            >
+              <RefreshCw className={cn("h-3.5 w-3.5", triggeringIndex && "animate-spin")} />
+              Run Index Pass
+            </Button>
+            <Button size="sm" asChild className="gap-1.5">
+              <Link href="/compose">
+                <PenSquare className="h-3.5 w-3.5" />
+                New Post
+              </Link>
+            </Button>
           </>
-        )}
+        }
+      />
+
+      {/* Publisher Identity Strip */}
+      {profile && (
+        <Card className="overflow-hidden border-primary/20 bg-gradient-to-r from-primary/8 via-card to-indigo-500/8">
+          <CardContent className="flex flex-col gap-4 p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5">
+            <div className="flex items-center gap-3.5 min-w-0">
+              {profile.avatar ? (
+                <img
+                  src={profile.avatar}
+                  alt={profile.handle}
+                  className="h-12 w-12 rounded-full border-2 border-primary/30 object-cover shrink-0"
+                />
+              ) : (
+                <div className="flex h-12 w-12 items-center justify-center rounded-full bg-primary/15 text-primary font-display font-bold shrink-0">
+                  {profile.handle.slice(0, 2).toUpperCase()}
+                </div>
+              )}
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-display font-bold truncate">
+                    {profile.displayName || profile.handle}
+                  </span>
+                  <span className="font-mono text-xs text-muted-foreground">
+                    @{profile.handle}
+                  </span>
+                </div>
+                <p className="mt-0.5 line-clamp-1 text-xs text-muted-foreground">
+                  {profile.description || "Bluesky Feed Publisher & ATProto Studio"}
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-4 text-xs sm:gap-6">
+              <div>
+                <div className="font-mono text-base font-bold tabular-nums">
+                  {formatCompact(profile.followersCount)}
+                </div>
+                <div className="text-muted-foreground">Followers</div>
+              </div>
+              <div>
+                <div className="font-mono text-base font-bold tabular-nums">
+                  {formatCompact(profile.followsCount)}
+                </div>
+                <div className="text-muted-foreground">Following</div>
+              </div>
+              <div>
+                <div className="font-mono text-base font-bold tabular-nums">
+                  {formatCompact(profile.postsCount)}
+                </div>
+                <div className="text-muted-foreground">Posts</div>
+              </div>
+              <Button variant="secondary" size="sm" asChild className="gap-1">
+                <Link href="/audience">
+                  Audience
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </Link>
+              </Button>
+            </div>
+          </CardContent>
+        </Card>
+      )}
+
+      {/* Primary KPI Grid */}
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between pb-2">
+            <CardTitle className="text-xs font-medium text-muted-foreground">
+              Active Custom Feeds
+            </CardTitle>
+            <Layers className="h-4 w-4 text-primary" />
+          </CardHeader>
+          <CardContent>
+            <div className="font-display text-2xl font-bold tabular-nums">
+              {loadingOverview ? "—" : overview?.activeFeeds ?? 0}
+              <span className="ml-1.5 text-sm font-normal text-muted-foreground">
+                / {overview?.totalFeeds ?? 0}
+              </span>
+            </div>
+            <p className="mt-1 text-xs text-muted-foreground">
+              {(feeds ?? []).filter((f) => Boolean(f.publishedAt)).length} published to ATProto
+            </p>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between pb-2">
+            <CardTitle className="text-xs font-medium text-muted-foreground">
+              Indexed Corpus
+            </CardTitle>
+            <Database className="h-4 w-4 text-sky-500" />
+          </CardHeader>
+          <CardContent>
+            <div className="font-display text-2xl font-bold tabular-nums">
+              {loadingOverview ? "—" : formatCompact(overview?.totalPosts ?? 0)}
+            </div>
+            <p className="mt-1 text-xs text-muted-foreground">
+              {(overview?.postsLast1h ?? 0).toLocaleString()} added in the last hour
+            </p>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between pb-2">
+            <CardTitle className="text-xs font-medium text-muted-foreground">
+              24h Ingestion Velocity
+            </CardTitle>
+            <Zap className="h-4 w-4 text-amber-500" />
+          </CardHeader>
+          <CardContent>
+            <div className="font-display text-2xl font-bold tabular-nums">
+              {loadingOverview ? "—" : formatCompact(overview?.postsLast24h ?? 0)}
+            </div>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Last tick slot: {pulse?.cron?.lastSlot || "standby"}
+            </p>
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between pb-2">
+            <CardTitle className="text-xs font-medium text-muted-foreground">
+              D1 Read Headroom
+            </CardTitle>
+            <Activity className="h-4 w-4 text-emerald-500" />
+          </CardHeader>
+          <CardContent>
+            <div className="font-display text-2xl font-bold tabular-nums">
+              {Math.max(0, Math.round((100 - readPct) * 10) / 10)}%
+            </div>
+            <p className="mt-1 font-mono text-xs text-muted-foreground tabular-nums">
+              {formatCompact(rowsRead)} / 5M reads today
+            </p>
+          </CardContent>
+        </Card>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 md:gap-6 mb-4 md:mb-6">
-        <motion.div
-          initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.1 }}
-          className="lg:col-span-2 bg-card border border-card-border rounded-xl p-5 md:p-6"
-        >
-          <div className="flex items-center justify-between mb-5">
+      {/* 7-Day Activity Chart & Cloudflare D1 Budget Guardrail */}
+      <div className="grid gap-4 lg:grid-cols-3">
+        <Card className="lg:col-span-2">
+          <CardHeader className="flex flex-row items-center justify-between">
             <div>
-              <h2 className="text-sm font-semibold text-foreground">Post Activity</h2>
-              <p className="text-xs text-muted-foreground mt-0.5">Posts indexed in the last 24 hours</p>
+              <CardTitle className="text-base">7-Day Feed Indexing Throughput</CardTitle>
+              <CardDescription>Daily posts matched &amp; stored across all feeds</CardDescription>
             </div>
-            <div className="flex items-center gap-1.5 text-xs font-medium text-emerald-500 bg-emerald-500/10 border border-emerald-500/15 px-2.5 py-1 rounded-full">
-              <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
-              Live
-            </div>
-          </div>
-          {chart24h.length === 0 ? (
-            <div className="h-48 flex flex-col items-center justify-center text-center gap-3">
-              <div className="w-12 h-12 rounded-xl bg-muted flex items-center justify-center">
-                <Activity className="w-6 h-6 text-muted-foreground/40" />
-              </div>
-              <p className="text-sm text-muted-foreground max-w-xs">No activity yet. Add keywords to your feeds to start indexing posts.</p>
-            </div>
-          ) : (
-            <ResponsiveContainer width="100%" height={200}>
-              <AreaChart data={chart24h} margin={{ top: 4, right: 4, left: -20, bottom: 0 }}>
+            <Button variant="ghost" size="sm" asChild>
+              <Link href="/analytics" className="gap-1 text-xs">
+                Full Analytics <ArrowRight className="h-3.5 w-3.5" />
+              </Link>
+            </Button>
+          </CardHeader>
+          <CardContent className="h-64">
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={activity7d ?? []} margin={{ top: 8, right: 8, left: -16, bottom: 0 }}>
                 <defs>
-                  <linearGradient id="grad24h" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="hsl(210 100% 62%)" stopOpacity={0.25} />
-                    <stop offset="95%" stopColor="hsl(210 100% 62%)" stopOpacity={0} />
+                  <linearGradient id="dashActivityGrad" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%" stopColor="hsl(var(--primary))" stopOpacity={0.35} />
+                    <stop offset="95%" stopColor="hsl(var(--primary))" stopOpacity={0} />
                   </linearGradient>
                 </defs>
-                <CartesianGrid strokeDasharray="3 3" stroke="hsl(240 6% 90% / .5)" />
-                <XAxis dataKey="time" tick={{ fontSize: 10, fill: "hsl(240 4% 46%)" }} tickLine={false} axisLine={false} interval={3} />
-                <YAxis tick={{ fontSize: 10, fill: "hsl(240 4% 46%)" }} tickLine={false} axisLine={false} />
-                <Tooltip {...tooltipStyle()} />
-                <Area type="monotone" dataKey="posts" stroke="hsl(210 100% 58%)" strokeWidth={2} fill="url(#grad24h)" dot={false} />
+                <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" vertical={false} />
+                <XAxis
+                  dataKey="day"
+                  tick={{ fontSize: 11, fill: "hsl(var(--muted-foreground))" }}
+                  tickFormatter={(v) => String(v).slice(5)}
+                />
+                <YAxis tick={{ fontSize: 11, fill: "hsl(var(--muted-foreground))" }} />
+                <Tooltip
+                  contentStyle={{
+                    backgroundColor: "hsl(var(--card))",
+                    borderColor: "hsl(var(--border))",
+                    borderRadius: "8px",
+                    fontSize: "12px",
+                  }}
+                />
+                <Area
+                  type="monotone"
+                  dataKey="count"
+                  name="Indexed Posts"
+                  stroke="hsl(var(--primary))"
+                  strokeWidth={2}
+                  fill="url(#dashActivityGrad)"
+                />
               </AreaChart>
             </ResponsiveContainer>
-          )}
-        </motion.div>
+          </CardContent>
+        </Card>
 
-        <motion.div
-          initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.15 }}
-          className="bg-card border border-card-border rounded-xl p-5 md:p-6"
-        >
-          <div className="flex items-center justify-between mb-5">
-            <h2 className="text-sm font-semibold text-foreground">Top Feeds</h2>
-            <Link href="/feeds">
-              <span className="text-xs text-muted-foreground hover:text-primary transition-colors cursor-pointer flex items-center gap-0.5">
-                View all <ArrowUpRight className="w-3 h-3" />
-              </span>
-            </Link>
-          </div>
-          {!topFeeds || topFeeds.length === 0 ? (
-            <div className="flex flex-col items-center justify-center h-40 text-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-muted flex items-center justify-center">
-                <Rss className="w-5 h-5 text-muted-foreground/40" />
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <Database className="h-4 w-4 text-primary" />
+              Cloudflare Free-Tier Guard
+            </CardTitle>
+            <CardDescription>Live D1 &amp; Cron resource budget usage</CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="space-y-1.5">
+              <div className="flex justify-between text-xs">
+                <span className="text-muted-foreground">Daily Row Reads</span>
+                <span className="font-mono font-semibold tabular-nums">
+                  {formatCompact(rowsRead)} / 5M ({readPct}%)
+                </span>
               </div>
-              <p className="text-sm text-muted-foreground">No feeds yet</p>
-              <Link href="/feeds">
-                <span className="text-xs text-primary hover:underline cursor-pointer font-medium">Create your first feed →</span>
-              </Link>
+              <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
+                <div
+                  className={cn(
+                    "h-full transition-all",
+                    readPct >= 80 ? "bg-rose-500" : readPct >= 50 ? "bg-amber-500" : "bg-emerald-500",
+                  )}
+                  style={{ width: `${Math.max(2, Math.min(100, readPct))}%` }}
+                />
+              </div>
             </div>
-          ) : (
-            <div className="space-y-4">
-              {topFeeds.slice(0, 6).map((f, i) => {
-                const pct = totalForFeeds > 0 ? (f.postCount / totalForFeeds) * 100 : 0;
+
+            <div className="space-y-1.5">
+              <div className="flex justify-between text-xs">
+                <span className="text-muted-foreground">Daily Row Writes</span>
+                <span className="font-mono font-semibold tabular-nums">
+                  {formatCompact(rowsWritten)} / 100K ({writePct}%)
+                </span>
+              </div>
+              <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
+                <div
+                  className={cn(
+                    "h-full transition-all",
+                    writePct >= 80 ? "bg-rose-500" : writePct >= 50 ? "bg-amber-500" : "bg-sky-500",
+                  )}
+                  style={{ width: `${Math.max(2, Math.min(100, writePct))}%` }}
+                />
+              </div>
+            </div>
+
+            <div className="rounded-lg border border-border/70 bg-muted/40 p-3 text-xs space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-muted-foreground">Cron Trigger</span>
+                <span className="font-mono font-medium">*/3 * * * * (480/day)</span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-muted-foreground">Tag Index Table</span>
+                <span className="flex items-center gap-1 font-medium text-emerald-600 dark:text-emerald-400">
+                  <CheckCircle2 className="h-3.5 w-3.5" /> Normalized
+                </span>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="text-muted-foreground">Jetstream Last Run</span>
+                <span className="font-mono text-muted-foreground">
+                  {pulse?.cron?.jetstreamLastRun ? timeAgo(pulse.cron.jetstreamLastRun) : "pending"}
+                </span>
+              </div>
+            </div>
+
+            <Button variant="outline" size="sm" asChild className="w-full gap-1.5">
+              <Link href="/settings">
+                <Sparkles className="h-3.5 w-3.5" />
+                Open MCP &amp; Infra Hub
+              </Link>
+            </Button>
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* Feeds Roster + Top Posts */}
+      <div className="grid gap-4 lg:grid-cols-3">
+        <Card className="lg:col-span-2">
+          <CardHeader className="flex flex-row items-center justify-between">
+            <div>
+              <CardTitle className="text-base">Custom Algorithmic Feeds</CardTitle>
+              <CardDescription>Click any feed to configure its rules, keywords, and preview</CardDescription>
+            </div>
+            <Button variant="outline" size="sm" asChild>
+              <Link href="/feeds" className="gap-1.5">
+                <Sliders className="h-3.5 w-3.5" /> Manage Feeds
+              </Link>
+            </Button>
+          </CardHeader>
+          <CardContent className="space-y-2.5">
+            {!feeds || feeds.length === 0 ? (
+              <div className="rounded-xl border border-dashed p-8 text-center text-sm text-muted-foreground">
+                No custom feeds yet.{" "}
+                <Link href="/feeds" className="font-medium text-primary underline">
+                  Create your first feed
+                </Link>
+              </div>
+            ) : (
+              feeds.map((feed) => {
+                const mode = RANK_MODE_LABEL[feed.rankingMode || "balanced"] ?? RANK_MODE_LABEL.balanced;
                 return (
-                  <div key={f.feedId}>
-                    <div className="flex items-center gap-2 mb-1.5">
-                      <span className="text-[10px] text-muted-foreground/50 font-mono w-3.5 flex-shrink-0 tabular-nums">{i + 1}</span>
-                      <Link href={`/feeds/${f.feedId}`}>
-                        <span className="text-xs font-medium text-foreground hover:text-primary cursor-pointer truncate flex-1">{f.displayName}</span>
-                      </Link>
-                      <span className="text-xs text-primary font-semibold tabular-nums flex-shrink-0">{f.postCount.toLocaleString()}</span>
+                  <Link
+                    key={feed.id}
+                    href={`/feeds/${feed.id}`}
+                    className="flex flex-col gap-2 rounded-xl border border-border/70 bg-card/60 p-3.5 transition-all hover:border-primary/40 hover:bg-muted/30 sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span
+                          className={cn(
+                            "h-2 w-2 rounded-full",
+                            feed.isActive ? "bg-emerald-500" : "bg-muted-foreground/40",
+                          )}
+                        />
+                        <span className="font-display font-semibold truncate">{feed.displayName}</span>
+                        <span className="font-mono text-xs text-muted-foreground">
+                          /{feed.recordName}
+                        </span>
+                        <Badge variant="outline" className={cn("text-[10px]", mode.color)}>
+                          {mode.label}
+                        </Badge>
+                        {feed.publishedAt && (
+                          <Badge variant="secondary" className="text-[10px]">
+                            Published
+                          </Badge>
+                        )}
+                      </div>
+                      {feed.description && (
+                        <p className="line-clamp-1 text-xs text-muted-foreground">
+                          {feed.description}
+                        </p>
+                      )}
                     </div>
-                    <div className="ml-5 h-1 bg-muted rounded-full overflow-hidden">
-                      <motion.div
-                        initial={{ width: 0 }}
-                        animate={{ width: `${pct}%` }}
-                        transition={{ delay: 0.25 + i * 0.06, duration: 0.5, ease: "easeOut" }}
-                        className="h-full bg-primary/50 rounded-full"
-                      />
+                    <div className="flex items-center gap-4 shrink-0 text-xs">
+                      <div className="text-right">
+                        <div className="font-mono font-semibold tabular-nums">
+                          {formatCompact(feed.postCount)}
+                        </div>
+                        <div className="text-[10px] text-muted-foreground">total posts</div>
+                      </div>
+                      <div className="text-right">
+                        <div className="font-mono font-semibold text-primary tabular-nums">
+                          +{feed.postsLast1h ?? 0}/1h
+                        </div>
+                        <div className="text-[10px] text-muted-foreground">
+                          +{feed.postsLast24h ?? 0}/24h
+                        </div>
+                      </div>
+                      <ArrowRight className="h-4 w-4 text-muted-foreground" />
+                    </div>
+                  </Link>
+                );
+              })
+            )}
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between">
+            <div>
+              <CardTitle className="flex items-center gap-1.5 text-base">
+                <Flame className="h-4 w-4 text-orange-500" />
+                Top Indexed Posts
+              </CardTitle>
+              <CardDescription>Highest engagement across feeds</CardDescription>
+            </div>
+            <Button variant="ghost" size="sm" asChild>
+              <Link href="/posts" className="text-xs">
+                All Posts
+              </Link>
+            </Button>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            {topPostsData.length === 0 ? (
+              <p className="py-6 text-center text-xs text-muted-foreground">
+                No top engagement posts recorded yet.
+              </p>
+            ) : (
+              topPostsData.map((p) => {
+                const url = atUriToBskyPostUrl(p.uri, p.author);
+                return (
+                  <div
+                    key={p.uri}
+                    className="rounded-lg border border-border/60 bg-muted/25 p-3 text-xs space-y-1.5"
+                  >
+                    <p className="line-clamp-2 text-foreground leading-relaxed">{p.text}</p>
+                    <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                      <div className="flex items-center gap-3 font-mono tabular-nums">
+                        <span className="flex items-center gap-1 text-rose-500">
+                          <Heart className="h-3 w-3" /> {p.likes}
+                        </span>
+                        <span className="flex items-center gap-1 text-emerald-500">
+                          <Repeat2 className="h-3 w-3" /> {p.reposts}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        {splitAlgoTags(p.algoTags)
+                          .slice(0, 1)
+                          .map((t) => (
+                            <Badge key={t} variant="secondary" className="text-[10px]">
+                              {t}
+                            </Badge>
+                          ))}
+                        {url && (
+                          <a
+                            href={url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="text-primary hover:underline"
+                            aria-label="Open post on Bluesky"
+                          >
+                            <ExternalLink className="h-3.5 w-3.5" />
+                          </a>
+                        )}
+                      </div>
                     </div>
                   </div>
                 );
-              })}
-            </div>
-          )}
-        </motion.div>
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 md:gap-6">
-        <motion.div
-          initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.2 }}
-          className="bg-card border border-card-border rounded-xl p-5 md:p-6"
-        >
-          <div className="mb-5">
-            <h2 className="text-sm font-semibold text-foreground">7-Day Volume</h2>
-            <p className="text-xs text-muted-foreground mt-0.5">Daily post count over the past week</p>
-          </div>
-          {chart7d.length === 0 ? (
-            <div className="h-36 flex items-center justify-center text-sm text-muted-foreground">No data for this period yet.</div>
-          ) : (
-            <ResponsiveContainer width="100%" height={140}>
-              <BarChart data={chart7d} margin={{ top: 4, right: 4, left: -20, bottom: 0 }}>
-                <CartesianGrid strokeDasharray="3 3" stroke="hsl(240 6% 90% / .5)" />
-                <XAxis dataKey="day" tick={{ fontSize: 10, fill: "hsl(240 4% 46%)" }} tickLine={false} axisLine={false} />
-                <YAxis tick={{ fontSize: 10, fill: "hsl(240 4% 46%)" }} tickLine={false} axisLine={false} />
-                <Tooltip {...tooltipStyle()} />
-                <Bar dataKey="posts" fill="hsl(168 84% 39%)" radius={[4, 4, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          )}
-        </motion.div>
-
-        <motion.div
-          initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: 0.25 }}
-          className="bg-card border border-card-border rounded-xl p-5 md:p-6"
-        >
-          <div className="flex items-center justify-between mb-4">
-            <div>
-              <h2 className="text-sm font-semibold text-foreground">Jetstream Indexer</h2>
-              <p className="text-xs text-muted-foreground mt-0.5">Bluesky firehose via cron WebSocket</p>
-            </div>
-            <div className={cn(
-              "flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border",
-              cronHealth?.jetstream?.active
-                ? "bg-emerald-500/10 border-emerald-500/20 text-emerald-600"
-                : "bg-muted border-border text-muted-foreground"
-            )}>
-              {cronHealth?.jetstream?.active
-                ? <><span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" /> Active</>
-                : <><span className="w-1.5 h-1.5 rounded-full bg-muted-foreground/40" /> Waiting</>}
-            </div>
-          </div>
-
-          <div className="space-y-3">
-            {/* Connection banner */}
-            <div className={cn(
-              "flex items-center gap-3 p-3.5 rounded-xl border",
-              cronHealth?.isHealthy
-                ? "bg-emerald-500/5 border-emerald-500/20"
-                : "bg-amber-500/5 border-amber-500/20"
-            )}>
-              <div className={cn(
-                "w-9 h-9 rounded-lg flex items-center justify-center flex-shrink-0",
-                cronHealth?.isHealthy ? "bg-emerald-500/12" : "bg-amber-500/12"
-              )}>
-                <Radio className={cn("w-4 h-4", cronHealth?.isHealthy ? "text-emerald-500" : "text-amber-400")} />
-              </div>
-              <div className="flex-1 min-w-0">
-                <div className={cn("text-sm font-semibold", cronHealth?.isHealthy ? "text-emerald-600" : "text-amber-500")}>
-                  {cronHealth == null ? "Loading…" : cronHealth.isHealthy ? "Cron Healthy" : "Cron Stalled"}
-                </div>
-                <div className="text-xs text-muted-foreground truncate">
-                  {cronHealth?.lastCronTick
-                    ? `Last tick ${formatDistanceToNow(new Date(cronHealth.lastCronTick), { addSuffix: true })}`
-                    : "No cron ticks recorded yet"}
-                </div>
-              </div>
-              {cronHealth?.jetstream?.active && (
-                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse flex-shrink-0" />
-              )}
-            </div>
-
-            {/* Stat grid */}
-            <div className="grid grid-cols-2 gap-2">
-              {[
-                {
-                  label: "Posts / tick",
-                  value: cronHealth?.jetstream?.lastIndexed != null
-                    ? cronHealth.jetstream.lastIndexed.toLocaleString()
-                    : "—",
-                },
-                {
-                  label: "Cursor lag",
-                  value: formatLag(cronHealth?.jetstream?.lagSeconds ?? null),
-                },
-                {
-                  label: "DO WebSocket",
-                  value: cronHealth == null
-                    ? "Loading…"
-                    : cronHealth.jetstream.doConnected
-                    ? "Connected"
-                    : cronHealth.jetstream.doLastPing
-                    ? `Stale (${formatDistanceToNow(new Date(cronHealth.jetstream.doLastPing), { addSuffix: true })})`
-                    : "No ping yet",
-                  highlight: cronHealth?.jetstream?.doConnected === true,
-                  warn: cronHealth != null && !cronHealth.jetstream.doConnected && cronHealth.jetstream.doLastPing != null,
-                },
-                {
-                  label: "New followers",
-                  value: cronHealth?.jetstream?.lastFollowers != null
-                    ? `+${cronHealth.jetstream.lastFollowers}`
-                    : "—",
-                  highlight: (cronHealth?.jetstream?.lastFollowers ?? 0) > 0,
-                },
-              ].map(({ label, value, highlight, warn }) => (
-                <div key={label} className={cn(
-                  "rounded-lg px-3 py-2.5 border",
-                  highlight
-                    ? "bg-emerald-500/8 border-emerald-500/20"
-                    : warn
-                    ? "bg-amber-500/5 border-amber-500/20"
-                    : "bg-muted/60 border-border/50"
-                )}>
-                  <div className="text-[10px] text-muted-foreground mb-0.5 font-medium">{label}</div>
-                  <div className={cn(
-                    "text-xs font-semibold tabular-nums truncate",
-                    highlight ? "text-emerald-600" : warn ? "text-amber-500" : "text-foreground"
-                  )}>{value}</div>
-                </div>
-              ))}
-            </div>
-
-            {/* Posts/min sparkline */}
-            <div className="bg-muted/40 rounded-xl border border-border/50 px-3 pt-2.5 pb-1">
-              <div className="flex items-end justify-between mb-1">
-                <span className="text-[10px] text-muted-foreground font-medium uppercase tracking-widest">Indexing rate</span>
-                <span className="text-[10px] text-primary font-semibold tabular-nums">{postsPerMin} posts/min</span>
-              </div>
-              {sparkline.length < 2 ? (
-                <div className="h-10 flex items-center justify-center text-[11px] text-muted-foreground/50">
-                  Collecting data…
-                </div>
-              ) : (
-                <ResponsiveContainer width="100%" height={40}>
-                  <LineChart data={sparkline} margin={{ top: 2, right: 2, left: 2, bottom: 2 }}>
-                    <defs>
-                      <linearGradient id="sparkGrad" x1="0" y1="0" x2="1" y2="0">
-                        <stop offset="0%" stopColor="hsl(210 100% 62%)" stopOpacity={0.4} />
-                        <stop offset="100%" stopColor="hsl(210 100% 62%)" stopOpacity={1} />
-                      </linearGradient>
-                    </defs>
-                    <Line type="monotone" dataKey="v" stroke="url(#sparkGrad)" strokeWidth={2} dot={false} isAnimationActive={false} />
-                    <Tooltip
-                      content={({ active, payload }) =>
-                        active && payload?.length ? (
-                          <div className="text-[10px] bg-popover border border-border rounded-md px-2 py-1 shadow-lg text-foreground tabular-nums">
-                            {payload[0].value} posts/min
-                          </div>
-                        ) : null
-                      }
-                    />
-                  </LineChart>
-                </ResponsiveContainer>
-              )}
-            </div>
-          </div>
-        </motion.div>
+              })
+            )}
+          </CardContent>
+        </Card>
       </div>
     </div>
   );

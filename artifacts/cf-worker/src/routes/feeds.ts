@@ -1,77 +1,112 @@
 import { Hono } from "hono";
-import { eq, desc, and, lt, count, sql } from "drizzle-orm";
-import { createDb, feedsTable, keywordsTable, indexedPostsTable, feedRankedPostsTable } from "../db";
+import { eq, and } from "drizzle-orm";
+import {
+  createDb,
+  feedsTable,
+  keywordsTable,
+  indexedPostsTable,
+  feedRankedPostsTable,
+} from "../db";
+import { getAuthenticatedAgent, getPublicAgent } from "../lib/bsky-session";
+import { getFeedStatsCached, recordD1Meta, refreshFeedStatsCache } from "../lib/d1-metrics";
+import {
+  parseFeedFilterConfig,
+  DEFAULT_FEED_FILTER_CONFIG,
+  type FeedFilterConfig,
+  type RankingMode,
+} from "../lib/feed-rules";
 import type { Env } from "../index";
 
 const route = new Hono<{ Bindings: Env }>();
 
-async function getFeedWithCount(db: ReturnType<typeof createDb>, id: number) {
+function serializeFeed(
+  feed: typeof feedsTable.$inferSelect,
+  stats?: { postCount: number; postsLast1h?: number; postsLast24h?: number; lastIndexedAt: string | null },
+) {
+  return {
+    ...feed,
+    rankingMode: feed.rankingMode ?? "balanced",
+    filterConfig: parseFeedFilterConfig(feed.filterConfigJson),
+    postCount: stats?.postCount ?? 0,
+    postsLast1h: stats?.postsLast1h ?? 0,
+    postsLast24h: stats?.postsLast24h ?? 0,
+    lastIndexedAt: stats?.lastIndexedAt ?? null,
+  };
+}
+
+async function getFeedWithCount(env: Env, id: number) {
+  const db = createDb(env.DB);
   const [feed] = await db.select().from(feedsTable).where(eq(feedsTable.id, id));
   if (!feed) return null;
-  const tagExpr = sql`instr(',' || ${indexedPostsTable.algoTags} || ',', ',' || ${feed.recordName} || ',') > 0`;
-  const [{ postCount }] = await db
-    .select({ postCount: count() })
-    .from(indexedPostsTable)
-    .where(tagExpr);
-  const [latestPost] = await db
-    .select({ indexedAt: indexedPostsTable.indexedAt })
-    .from(indexedPostsTable)
-    .where(tagExpr)
-    .orderBy(desc(indexedPostsTable.indexedAt))
-    .limit(1);
-  return { ...feed, postCount, lastIndexedAt: latestPost?.indexedAt ?? null };
+
+  const statsList = await getFeedStatsCached(env);
+  const stats = statsList.find((s) => s.feedId === id);
+  return serializeFeed(feed, stats);
 }
 
 route.get("/feeds", async (c) => {
   const db = createDb(c.env.DB);
-  const feeds = await db.select().from(feedsTable).orderBy(feedsTable.createdAt);
-  const result = await Promise.all(
-    feeds.map(async (feed) => {
-      const tagExpr = sql`instr(',' || ${indexedPostsTable.algoTags} || ',', ',' || ${feed.recordName} || ',') > 0`;
-      const [{ postCount }] = await db
-        .select({ postCount: count() })
-        .from(indexedPostsTable)
-        .where(tagExpr);
-      const [latestPost] = await db
-        .select({ indexedAt: indexedPostsTable.indexedAt })
-        .from(indexedPostsTable)
-        .where(tagExpr)
-        .orderBy(desc(indexedPostsTable.indexedAt))
-        .limit(1);
-      return { ...feed, postCount, lastIndexedAt: latestPost?.indexedAt ?? null };
-    }),
-  );
-  return c.json(result);
+  const [feeds, statsList] = await Promise.all([
+    db.select().from(feedsTable).orderBy(feedsTable.createdAt),
+    getFeedStatsCached(c.env),
+  ]);
+  const statsMap = new Map(statsList.map((s) => [s.feedId, s]));
+  return c.json(feeds.map((f) => serializeFeed(f, statsMap.get(f.id))));
 });
 
 route.post("/feeds", async (c) => {
   const db = createDb(c.env.DB);
-  let body: unknown;
+  let body: Record<string, unknown>;
   try {
     body = await c.req.json();
   } catch {
     return c.json({ error: "Invalid JSON body" }, 400);
   }
-  const { recordName, displayName, description } = body as Record<string, unknown>;
+
+  const recordName = String(body.recordName ?? "").trim().toLowerCase();
+  const displayName = String(body.displayName ?? "").trim();
   if (!recordName || !displayName) {
     return c.json({ error: "recordName and displayName are required" }, 400);
   }
-  const [feed] = await db
-    .insert(feedsTable)
-    .values({
-      recordName: String(recordName),
-      displayName: String(displayName),
-      description: description ? String(description) : null,
-    })
-    .returning();
-  return c.json({ ...feed, postCount: 0 }, 201);
+  if (!/^[a-z0-9-]+$/.test(recordName)) {
+    return c.json({ error: "recordName must contain only lowercase letters, numbers, and hyphens" }, 400);
+  }
+
+  const rankingMode = (["balanced", "chronological", "velocity", "curated"].includes(
+    String(body.rankingMode ?? "balanced"),
+  )
+    ? String(body.rankingMode)
+    : "balanced") as RankingMode;
+
+  const filterConfig = body.filterConfig
+    ? parseFeedFilterConfig(JSON.stringify(body.filterConfig))
+    : DEFAULT_FEED_FILTER_CONFIG;
+
+  try {
+    const [feed] = await db
+      .insert(feedsTable)
+      .values({
+        recordName,
+        displayName,
+        description: body.description ? String(body.description) : null,
+        avatarUrl: body.avatarUrl ? String(body.avatarUrl) : null,
+        rankingMode,
+        filterConfigJson: JSON.stringify(filterConfig),
+      })
+      .returning();
+
+    await refreshFeedStatsCache(c.env).catch(() => {});
+    return c.json(serializeFeed(feed), 201);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return c.json({ error: msg.includes("UNIQUE") ? "A feed with this recordName already exists" : msg }, 400);
+  }
 });
 
 route.get("/feeds/:id", async (c) => {
-  const db = createDb(c.env.DB);
   const id = parseInt(c.req.param("id"), 10);
   if (isNaN(id)) return c.json({ error: "Invalid feed ID" }, 400);
-  const feed = await getFeedWithCount(db, id);
+  const feed = await getFeedWithCount(c.env, id);
   if (!feed) return c.json({ error: "Feed not found" }, 404);
   return c.json(feed);
 });
@@ -80,21 +115,39 @@ route.patch("/feeds/:id", async (c) => {
   const db = createDb(c.env.DB);
   const id = parseInt(c.req.param("id"), 10);
   if (isNaN(id)) return c.json({ error: "Invalid feed ID" }, 400);
+
   let body: Record<string, unknown>;
   try {
     body = await c.req.json();
   } catch {
     return c.json({ error: "Invalid JSON body" }, 400);
   }
+
   const updates: Partial<typeof feedsTable.$inferInsert> = {};
   if (body.displayName != null) updates.displayName = String(body.displayName);
   if (body.description !== undefined) updates.description = body.description ? String(body.description) : null;
   if (body.isActive != null) updates.isActive = Boolean(body.isActive);
   if (body.avatarUrl !== undefined) updates.avatarUrl = body.avatarUrl ? String(body.avatarUrl) : null;
+  if (
+    body.rankingMode &&
+    ["balanced", "chronological", "velocity", "curated"].includes(String(body.rankingMode))
+  ) {
+    updates.rankingMode = String(body.rankingMode);
+  }
+  if (body.filterConfig && typeof body.filterConfig === "object") {
+    const [existing] = await db.select().from(feedsTable).where(eq(feedsTable.id, id));
+    if (!existing) return c.json({ error: "Feed not found" }, 404);
+    const merged: FeedFilterConfig = {
+      ...parseFeedFilterConfig(existing.filterConfigJson),
+      ...(body.filterConfig as Partial<FeedFilterConfig>),
+    };
+    updates.filterConfigJson = JSON.stringify(parseFeedFilterConfig(JSON.stringify(merged)));
+  }
   updates.updatedAt = new Date().toISOString();
+
   const [updated] = await db.update(feedsTable).set(updates).where(eq(feedsTable.id, id)).returning();
   if (!updated) return c.json({ error: "Feed not found" }, 404);
-  const feed = await getFeedWithCount(db, updated.id);
+  const feed = await getFeedWithCount(c.env, updated.id);
   return c.json(feed);
 });
 
@@ -104,6 +157,8 @@ route.delete("/feeds/:id", async (c) => {
   if (isNaN(id)) return c.json({ error: "Invalid feed ID" }, 400);
   const [deleted] = await db.delete(feedsTable).where(eq(feedsTable.id, id)).returning();
   if (!deleted) return c.json({ error: "Feed not found" }, 404);
+  await c.env.DB.prepare("DELETE FROM post_tags WHERE tag = ?").bind(deleted.recordName).run().catch(() => {});
+  await c.env.DB.prepare("DELETE FROM feed_stats_cache WHERE feed_id = ?").bind(id).run().catch(() => {});
   return new Response(null, { status: 204 });
 });
 
@@ -123,19 +178,26 @@ route.post("/feeds/:id/keywords", async (c) => {
   const db = createDb(c.env.DB);
   const id = parseInt(c.req.param("id"), 10);
   if (isNaN(id)) return c.json({ error: "Invalid feed ID" }, 400);
-  let body: unknown;
+  let body: Record<string, unknown>;
   try {
     body = await c.req.json();
   } catch {
     return c.json({ error: "Invalid JSON body" }, 400);
   }
-  const { keyword } = body as Record<string, unknown>;
-  if (!keyword) return c.json({ error: "keyword is required" }, 400);
+  const rawKeyword = String(body.keyword ?? "").trim();
+  if (!rawKeyword) return c.json({ error: "keyword is required" }, 400);
+
+  const kind = ["include", "exclude", "hashtag", "author"].includes(String(body.kind ?? "include"))
+    ? String(body.kind ?? "include")
+    : "include";
+  const normalized = kind === "author" ? rawKeyword : rawKeyword.toLowerCase().replace(/^#/, "");
+
   const [feed] = await db.select().from(feedsTable).where(eq(feedsTable.id, id));
   if (!feed) return c.json({ error: "Feed not found" }, 404);
+
   const [kw] = await db
     .insert(keywordsTable)
-    .values({ feedId: id, keyword: String(keyword).toLowerCase() })
+    .values({ feedId: id, keyword: normalized, kind })
     .returning();
   return c.json(kw, 201);
 });
@@ -160,76 +222,171 @@ route.get("/feeds/:id/posts", async (c) => {
   const [feed] = await db.select().from(feedsTable).where(eq(feedsTable.id, id));
   if (!feed) return c.json({ error: "Feed not found" }, 404);
 
-  const limit = Math.min(parseInt(c.req.query("limit") || "50", 10), 100);
+  const limit = Math.min(parseInt(c.req.query("limit") || "50", 10) || 50, 100);
   const cursor = c.req.query("cursor");
-
-  const tagCondition = sql`instr(',' || ${indexedPostsTable.algoTags} || ',', ',' || ${feed.recordName} || ',') > 0`;
-  const conditions = [tagCondition];
-  if (cursor) {
-    const [ts] = cursor.split("::");
-    conditions.push(lt(indexedPostsTable.indexedAt, ts));
-  }
-
   const mode = c.req.query("mode") || "recent";
+  const search = c.req.query("search")?.trim();
 
-  let posts: unknown[];
+  let posts: Array<Record<string, unknown>> = [];
   let actualMode = mode;
 
   if (mode === "ranked") {
-    const rankedRows = await db
-      .select({
-        post: indexedPostsTable,
-        rank: feedRankedPostsTable.rank,
-        finalScore: feedRankedPostsTable.finalScore,
-        qualityScore: feedRankedPostsTable.qualityScore,
-        computedAt: feedRankedPostsTable.computedAt,
-      })
-      .from(feedRankedPostsTable)
-      .innerJoin(indexedPostsTable, eq(feedRankedPostsTable.postUri, indexedPostsTable.uri))
-      .where(eq(feedRankedPostsTable.feedId, feed.id))
-      .orderBy(feedRankedPostsTable.rank)
-      .limit(limit);
+    const rankedSql = `
+      SELECT p.id, p.uri, p.cid, p.author, p.text, p.algo_tags AS algoTags, p.indexed_at AS indexedAt,
+             p.likes, p.reposts, p.replies, p.quotes, p.langs, p.has_media AS hasMedia,
+             p.has_alt_text AS hasAltText, p.is_reply AS isReply, p.engagement_synced_at AS engagementSyncedAt,
+             r.rank, r.final_score AS finalScore, r.quality_score AS qualityScore, r.computed_at AS computedAt
+      FROM feed_ranked_posts r
+      INNER JOIN indexed_posts p ON p.uri = r.post_uri
+      WHERE r.feed_id = ? ${search ? "AND p.text LIKE ?" : ""}
+      ORDER BY r.rank ASC
+      LIMIT ?
+    `;
+    const rankedRes = await c.env.DB.prepare(rankedSql)
+      .bind(...(search ? [feed.id, `%${search}%`, limit] : [feed.id, limit]))
+      .all<Record<string, unknown>>();
 
-    if (rankedRows.length > 0) {
-      // Flatten: spread the indexed post fields then overlay rank/score fields
-      posts = rankedRows.map(r => ({
-        ...r.post,
-        rank: r.rank,
-        finalScore: r.finalScore,
-        qualityScore: r.qualityScore,
-        computedAt: r.computedAt,
-      }));
-    } else {
-      // Fallback to recency when ranking table is empty (first run)
-      posts = await db
-        .select()
-        .from(indexedPostsTable)
-        .where(and(...conditions))
-        .orderBy(desc(indexedPostsTable.indexedAt))
-        .limit(limit);
+    if ((rankedRes.results?.length ?? 0) > 0) {
+      posts = rankedRes.results!;
+    } else if (!search) {
       actualMode = "recent";
     }
-  } else {
-    posts = await db
-      .select()
-      .from(indexedPostsTable)
-      .where(and(...conditions))
-      .orderBy(desc(indexedPostsTable.indexedAt))
-      .limit(limit);
   }
 
-  const [{ total }] = await db
-    .select({ total: count() })
-    .from(indexedPostsTable)
-    .where(sql`instr(',' || ${indexedPostsTable.algoTags} || ',', ',' || ${feed.recordName} || ',') > 0`);
+  if (actualMode !== "ranked") {
+    const ts = cursor ? cursor.split("::")[0] : null;
+    const binds: unknown[] = [feed.recordName];
+    const extraWheres: string[] = [];
+    if (ts) {
+      extraWheres.push("pt.indexed_at < ?");
+      binds.push(ts);
+    }
+    if (search) {
+      extraWheres.push("p.text LIKE ?");
+      binds.push(`%${search}%`);
+    }
+    const extraSql = extraWheres.length > 0 ? `AND ${extraWheres.join(" AND ")}` : "";
+    const recentRes = await c.env.DB.prepare(
+      `SELECT p.id, p.uri, p.cid, p.author, p.text, p.algo_tags AS algoTags, p.indexed_at AS indexedAt,
+              p.likes, p.reposts, p.replies, p.quotes, p.langs, p.has_media AS hasMedia,
+              p.has_alt_text AS hasAltText, p.is_reply AS isReply, p.engagement_synced_at AS engagementSyncedAt
+       FROM post_tags pt
+       JOIN indexed_posts p ON p.uri = pt.uri
+       WHERE pt.tag = ? ${extraSql}
+       ORDER BY pt.indexed_at DESC
+       LIMIT ?`,
+    )
+      .bind(...binds, limit)
+      .all<Record<string, unknown>>();
+
+    await recordD1Meta(c.env, recentRes.meta, 1);
+    posts = recentRes.results ?? [];
+  }
+
+  // Read cached total instead of scanning indexed_posts on every pagination click
+  const statsList = await getFeedStatsCached(c.env);
+  const total = statsList.find((s) => s.feedId === feed.id)?.postCount ?? posts.length;
 
   let nextCursor: string | undefined;
-  if (mode !== "ranked" && posts.length >= limit) {
-    const last = posts[posts.length - 1] as typeof indexedPostsTable.$inferSelect;
-    nextCursor = `${last.indexedAt}::${last.cid}`;
+  if (actualMode !== "ranked" && posts.length >= limit) {
+    const last = posts[posts.length - 1];
+    nextCursor = `${String(last.indexedAt)}::${String(last.cid)}`;
   }
 
   return c.json({ posts, cursor: nextCursor, total, mode: actualMode });
+});
+
+/**
+ * Import authors from a Bluesky List or Starter Pack URL/AT-URI directly into
+ * a feed's curated `allowedAuthors` filterConfig.
+ */
+route.post("/feeds/:id/sync-list", async (c) => {
+  const db = createDb(c.env.DB);
+  const id = parseInt(c.req.param("id"), 10);
+  if (isNaN(id)) return c.json({ error: "Invalid feed ID" }, 400);
+
+  const [feed] = await db.select().from(feedsTable).where(eq(feedsTable.id, id));
+  if (!feed) return c.json({ error: "Feed not found" }, 404);
+
+  let body: { sourceUrl?: string };
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ error: "Invalid JSON body" }, 400);
+  }
+
+  const rawSource = String(body.sourceUrl ?? "").trim();
+  if (!rawSource) return c.json({ error: "sourceUrl is required" }, 400);
+
+  try {
+    const publicAgent = getPublicAgent();
+    let listUri = rawSource;
+
+    // Resolve bsky.app web URLs like https://bsky.app/starter-pack/handle/rkey or /profile/handle/lists/rkey
+    const spMatch = rawSource.match(/bsky\.app\/starter-pack\/([^/]+)\/([^/?#]+)/);
+    const listMatch = rawSource.match(/bsky\.app\/profile\/([^/]+)\/lists\/([^/?#]+)/);
+
+    if (spMatch) {
+      const actor = spMatch[1];
+      const rkey = spMatch[2];
+      const resolved = actor.startsWith("did:")
+        ? actor
+        : (await publicAgent.resolveHandle({ handle: actor })).data.did;
+      const spRes = await publicAgent.app.bsky.graph.getStarterPack({
+        starterPack: `at://${resolved}/app.bsky.graph.starterpack/${rkey}`,
+      });
+      listUri = spRes.data.starterPack.list?.uri ?? "";
+    } else if (listMatch) {
+      const actor = listMatch[1];
+      const rkey = listMatch[2];
+      const resolved = actor.startsWith("did:")
+        ? actor
+        : (await publicAgent.resolveHandle({ handle: actor })).data.did;
+      listUri = `at://${resolved}/app.bsky.graph.list/${rkey}`;
+    } else if (rawSource.includes("app.bsky.graph.starterpack")) {
+      const spRes = await publicAgent.app.bsky.graph.getStarterPack({ starterPack: rawSource });
+      listUri = spRes.data.starterPack.list?.uri ?? "";
+    }
+
+    if (!listUri.includes("app.bsky.graph.list")) {
+      return c.json({ error: "Could not resolve a Bluesky List or Starter Pack URI" }, 400);
+    }
+
+    const memberDids: string[] = [];
+    let cursor: string | undefined;
+    for (let page = 0; page < 2; page++) {
+      const res = await publicAgent.app.bsky.graph.getList({ list: listUri, limit: 100, cursor });
+      for (const item of res.data.items) {
+        memberDids.push(item.subject.did);
+      }
+      cursor = res.data.cursor;
+      if (!cursor) break;
+    }
+
+    const currentConfig = parseFeedFilterConfig(feed.filterConfigJson);
+    const updatedConfig: FeedFilterConfig = {
+      ...currentConfig,
+      allowedAuthors: [...new Set([...currentConfig.allowedAuthors, ...memberDids])],
+      sourceLists: [...new Set([...currentConfig.sourceLists, listUri])],
+    };
+
+    await db
+      .update(feedsTable)
+      .set({ filterConfigJson: JSON.stringify(updatedConfig), updatedAt: new Date().toISOString() })
+      .where(eq(feedsTable.id, id));
+
+    return c.json({
+      ok: true,
+      listUri,
+      importedAuthors: memberDids.length,
+      totalAllowedAuthors: updatedConfig.allowedAuthors.length,
+    });
+  } catch (err) {
+    return c.json(
+      { error: "Failed to sync Bluesky list", message: err instanceof Error ? err.message : String(err) },
+      500,
+    );
+  }
 });
 
 route.post("/feeds/:id/publish", async (c) => {
@@ -256,19 +413,17 @@ route.post("/feeds/:id/publish", async (c) => {
   if (!feed) return c.json({ error: "Feed not found" }, 404);
 
   try {
-    const { AtpAgent } = await import("@atproto/api");
-    const agent = new AtpAgent({ service: "https://bsky.social" });
-    await agent.login({ identifier: handle, password: appPassword });
+    const agent = await getAuthenticatedAgent(c.env);
 
-    // Build record — upload avatar blob if set
     const record: Record<string, unknown> = {
       did: `did:web:${hostname}`,
       displayName: feed.displayName,
       description: feed.description ?? undefined,
+      acceptsInteractions: true,
       createdAt: feed.publishedAt ?? new Date().toISOString(),
     };
 
-    const feedAvatarUrl = (feed as unknown as Record<string, unknown>).avatarUrl as string | null | undefined;
+    const feedAvatarUrl = feed.avatarUrl;
     if (feedAvatarUrl && (feedAvatarUrl.startsWith("data:") || feedAvatarUrl.startsWith("http"))) {
       try {
         let bytes: Uint8Array;
@@ -296,10 +451,8 @@ route.post("/feeds/:id/publish", async (c) => {
             body: bytes,
           });
           if (uploadRes.ok) {
-            const blobData = await uploadRes.json() as { blob: unknown };
+            const blobData = (await uploadRes.json()) as { blob: unknown };
             if (blobData.blob) record.avatar = blobData.blob;
-          } else {
-            console.warn("[publish] Blob upload HTTP error:", uploadRes.status, await uploadRes.text());
           }
         }
       } catch (err) {
@@ -319,21 +472,22 @@ route.post("/feeds/:id/publish", async (c) => {
       .set({ publishedAt: new Date().toISOString(), updatedAt: new Date().toISOString() })
       .where(eq(feedsTable.id, id));
 
-    return c.json({ uri: result.data.uri, cid: result.data.cid });
+    return c.json({
+      uri: result.data.uri,
+      cid: result.data.cid,
+      feedUri: `at://${publisherDid}/app.bsky.feed.generator/${feed.recordName}`,
+    });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return c.json({ error: "Failed to publish feed", message }, 500);
   }
 });
 
-// ── Auto-amplify settings (stored as cron_settings JSON) ─────────────────────
-
 route.get("/feeds/:id/auto-amplify", async (c) => {
   const id = parseInt(c.req.param("id"), 10);
   if (isNaN(id)) return c.json({ error: "Invalid ID" }, 400);
-  const key = `auto_amplify_feed_${id}`;
   const row = await c.env.DB.prepare("SELECT value FROM cron_settings WHERE key = ?")
-    .bind(key)
+    .bind(`auto_amplify_feed_${id}`)
     .first<{ value: string }>();
   if (!row) return c.json({ enabled: false, minScore: 0.3, maxPerDay: 3, delayMinutes: 60 });
   try {
@@ -362,9 +516,6 @@ route.post("/feeds/:id/auto-amplify", async (c) => {
   return c.json(body);
 });
 
-// ── Feed Boost settings (stored as cron_settings JSON) ───────────────────────
-// Boost posts a promotional Bluesky update about the feed on a weekly schedule.
-
 const BOOST_DEFAULTS = {
   enabled: false,
   dayOfWeek: 1,
@@ -376,9 +527,8 @@ const BOOST_DEFAULTS = {
 route.get("/feeds/:id/boost", async (c) => {
   const id = parseInt(c.req.param("id"), 10);
   if (isNaN(id)) return c.json({ error: "Invalid ID" }, 400);
-  const key = `feed_boost_${id}`;
   const row = await c.env.DB.prepare("SELECT value FROM cron_settings WHERE key = ?")
-    .bind(key)
+    .bind(`feed_boost_${id}`)
     .first<{ value: string }>();
   if (!row) return c.json(BOOST_DEFAULTS);
   try {

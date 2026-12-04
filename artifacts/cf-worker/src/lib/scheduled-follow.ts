@@ -127,10 +127,10 @@ export async function runScheduledFollow(env: Env): Promise<void> {
 
   console.log(`[scheduled-follow] ${pendingRow.cnt} pending — following up to ${BATCH_PER_CRON}`);
 
-  const { AtpAgent } = await import("@atproto/api");
-  const agent = new AtpAgent({ service: "https://bsky.social" });
+  const { getAuthenticatedAgent } = await import("./bsky-session");
+  let agent;
   try {
-    await agent.login({ identifier: env.BLUESKY_HANDLE, password: env.BLUESKY_APP_PASSWORD });
+    agent = await getAuthenticatedAgent(env);
   } catch (err) {
     console.error("[scheduled-follow] Login failed:", err);
     return;
@@ -253,10 +253,10 @@ export async function runFollowBackCheck(env: Env): Promise<void> {
 
   console.log(`[followback-check] Checking ${rows.results.length} accounts (window: ${followbackDays}d)`);
 
-  const { AtpAgent } = await import("@atproto/api");
-  const agent = new AtpAgent({ service: "https://bsky.social" });
+  const { getAuthenticatedAgent } = await import("./bsky-session");
+  let agent;
   try {
-    await agent.login({ identifier: env.BLUESKY_HANDLE, password: env.BLUESKY_APP_PASSWORD });
+    agent = await getAuthenticatedAgent(env);
   } catch { return; }
 
   const toUnfollow: Array<{ did: string }> = [];

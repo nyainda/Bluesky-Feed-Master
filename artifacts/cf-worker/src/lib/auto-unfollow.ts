@@ -110,12 +110,8 @@ export async function runAutoUnfollow(env: Env, options?: { force?: boolean }): 
   );
 
   try {
-    const { AtpAgent } = await import("@atproto/api");
-    const agent = new AtpAgent({ service: "https://bsky.social" });
-    await agent.login({
-      identifier: env.BLUESKY_HANDLE,
-      password: env.BLUESKY_APP_PASSWORD,
-    });
+    const { getAuthenticatedAgent } = await import("./bsky-session");
+    const agent = await getAuthenticatedAgent(env);
 
     // Fetch up to 1,000 followers (10 pages × 100).
     // This keeps the per-tick API budget to ~15 total calls (10 followers + 5 following).

@@ -122,12 +122,12 @@ export async function runAutoFollow(env: Env, options?: { force?: boolean }): Pr
   }
 
   // Stop discovery if target following count is reached (0 = no target)
+  const { getAuthenticatedAgent } = await import("./bsky-session");
+  const agent = await getAuthenticatedAgent(env);
+
   if (settings.targetFollowCount > 0) {
     try {
-      const { AtpAgent: AtpAgentCheck } = await import("@atproto/api");
-      const checkAgent = new AtpAgentCheck({ service: "https://bsky.social" });
-      await checkAgent.login({ identifier: env.BLUESKY_HANDLE, password: env.BLUESKY_APP_PASSWORD });
-      const profileRes = await checkAgent.getProfile({ actor: env.BLUESKY_HANDLE });
+      const profileRes = await agent.getProfile({ actor: env.BLUESKY_HANDLE });
       const currentFollowing = profileRes.data.followsCount ?? 0;
       if (currentFollowing >= settings.targetFollowCount) {
         console.log(`[auto-follow] Target reached (${currentFollowing.toLocaleString()}/${settings.targetFollowCount.toLocaleString()} following) — paused`);
@@ -140,10 +140,6 @@ export async function runAutoFollow(env: Env, options?: { force?: boolean }): Pr
   }
 
   await ensureFollowQueueTable(env);
-
-  const { AtpAgent } = await import("@atproto/api");
-  const agent = new AtpAgent({ service: "https://bsky.social" });
-  await agent.login({ identifier: env.BLUESKY_HANDLE, password: env.BLUESKY_APP_PASSWORD });
 
   // Skip the slow 3k-following API fetch — with 51k+ following it only covers 6% and
   // wastes 30 API calls. Rely on the DB log instead; enqueueFollowItems uses

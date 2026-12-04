@@ -7,6 +7,41 @@
  */
 export interface HealthStatus {
   status: string;
+  runtime?: string;
+  version?: string;
+}
+
+export type FeedFilterConfigMatchMode = typeof FeedFilterConfigMatchMode[keyof typeof FeedFilterConfigMatchMode];
+
+
+export const FeedFilterConfigMatchMode = {
+  any: 'any',
+  all: 'all',
+} as const;
+
+export type FeedFilterConfigMediaOnly = typeof FeedFilterConfigMediaOnly[keyof typeof FeedFilterConfigMediaOnly];
+
+
+export const FeedFilterConfigMediaOnly = {
+  all: 'all',
+  images: 'images',
+  video: 'video',
+  links: 'links',
+  alt_text: 'alt_text',
+} as const;
+
+export interface FeedFilterConfig {
+  matchMode?: FeedFilterConfigMatchMode;
+  excludeKeywords?: string[];
+  langs?: string[];
+  mediaOnly?: FeedFilterConfigMediaOnly;
+  excludeReplies?: boolean;
+  minChars?: number;
+  minLikes?: number;
+  minAuthorScore?: number;
+  allowedAuthors?: string[];
+  blockedAuthors?: string[];
+  sourceLists?: string[];
 }
 
 export interface Feed {
@@ -15,10 +50,18 @@ export interface Feed {
   displayName: string;
   /** @nullable */
   description?: string | null;
+  /** @nullable */
+  avatarUrl?: string | null;
   isActive: boolean;
+  rankingMode?: string;
+  filterConfig?: FeedFilterConfig;
   /** @nullable */
   publishedAt?: string | null;
   postCount: number;
+  postsLast1h?: number;
+  postsLast24h?: number;
+  /** @nullable */
+  lastIndexedAt?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -28,6 +71,9 @@ export interface CreateFeedBody {
   displayName: string;
   /** @nullable */
   description?: string | null;
+  /** @nullable */
+  rankingMode?: string | null;
+  filterConfig?: FeedFilterConfig;
 }
 
 export interface UpdateFeedBody {
@@ -37,17 +83,32 @@ export interface UpdateFeedBody {
   description?: string | null;
   /** @nullable */
   isActive?: boolean | null;
+  /** @nullable */
+  avatarUrl?: string | null;
+  /** @nullable */
+  rankingMode?: string | null;
+  filterConfig?: FeedFilterConfig;
 }
 
 export interface Keyword {
   id: number;
   feedId: number;
   keyword: string;
+  kind?: string;
   createdAt: string;
 }
 
+export type CreateKeywordBodyKind = typeof CreateKeywordBodyKind[keyof typeof CreateKeywordBodyKind];
+
+
+export const CreateKeywordBodyKind = {
+  include: 'include',
+  exclude: 'exclude',
+} as const;
+
 export interface CreateKeywordBody {
   keyword: string;
+  kind?: CreateKeywordBodyKind;
 }
 
 export interface IndexedPost {
@@ -62,6 +123,10 @@ export interface IndexedPost {
   reposts: number;
   replies: number;
   quotes: number;
+  langs?: string;
+  hasMedia?: number;
+  hasAltText?: number;
+  isReply?: number;
   /** @nullable */
   engagementSyncedAt?: string | null;
 }
@@ -202,7 +267,10 @@ export interface BulkActionBody {
 export interface BulkActionResult {
   succeeded: number;
   failed: number;
-  errors: string[];
+  enqueued?: number;
+  skipped?: number;
+  message?: string;
+  errors?: string[];
 }
 
 export interface TopPost {
@@ -264,15 +332,33 @@ export interface MyPostsResponse {
   stats: MyPostStats;
 }
 
+export type ComposeBodyQuote = {
+  uri?: string;
+  cid?: string;
+};
+
+export type ComposeBodyImagesItem = {
+  dataBase64?: string;
+  mimeType?: string;
+  alt?: string;
+};
+
 export interface ComposeBody {
   text: string;
   threadParts?: string[];
+  threadPosts?: string[];
   isThread?: boolean;
+  langs?: string[];
+  quote?: ComposeBodyQuote;
+  images?: ComposeBodyImagesItem[];
 }
 
 export interface ComposeResult {
-  uri: string;
-  cid: string;
+  success?: boolean;
+  /** @nullable */
+  uri: string | null;
+  /** @nullable */
+  cid: string | null;
   uris: string[];
 }
 
@@ -346,6 +432,104 @@ export interface FollowerSnapshot {
   recordedAt: string;
 }
 
+export type StatsPulseCron = {
+  active?: boolean;
+  isHealthy?: boolean;
+  /** @nullable */
+  lastCronTick?: string | null;
+  /** @nullable */
+  lastSlot?: string | null;
+  /** @nullable */
+  jetstreamLastRun?: string | null;
+  jetstreamLastIndexed?: number;
+  jetstreamLastEvents?: number;
+  /** @nullable */
+  lagSeconds?: number | null;
+};
+
+export type StatsPulseBudget = {
+  day?: string;
+  rowsRead?: number;
+  rowsWritten?: number;
+  queries?: number;
+  readPct?: number;
+  writePct?: number;
+};
+
+export type StatsPulseLimits = {
+  rowsReadPerDay?: number;
+  rowsWrittenPerDay?: number;
+  cronCpuMs?: number;
+};
+
+export interface StatsPulse {
+  ok?: boolean;
+  unreadCount?: number;
+  cron?: StatsPulseCron;
+  budget?: StatsPulseBudget;
+  limits?: StatsPulseLimits;
+}
+
+export type D1BudgetResponseLimits = {
+  rowsReadPerDay?: number;
+  rowsWrittenPerDay?: number;
+  cronCpuMs?: number;
+};
+
+export type D1BudgetResponseToday = {
+  day?: string;
+  rowsRead?: number;
+  rowsWritten?: number;
+  queries?: number;
+  readPct?: number;
+  writePct?: number;
+};
+
+export type D1BudgetResponseHistoryItem = {
+  day?: string;
+  rowsRead?: number;
+  rowsWritten?: number;
+  queries?: number;
+};
+
+export interface D1BudgetResponse {
+  limits?: D1BudgetResponseLimits;
+  today?: D1BudgetResponseToday;
+  history?: D1BudgetResponseHistoryItem[];
+}
+
+export type FeedInteractionsSummarySummary = {[key: string]: number};
+
+export type FeedInteractionsSummaryRecentItem = { [key: string]: unknown };
+
+export interface FeedInteractionsSummary {
+  feedId?: number;
+  feedUri?: string;
+  summary?: FeedInteractionsSummarySummary;
+  recent?: FeedInteractionsSummaryRecentItem[];
+}
+
+export type McpInfoToolsItemInputSchema = { [key: string]: unknown };
+
+export type McpInfoToolsItem = {
+  name?: string;
+  description?: string;
+  inputSchema?: McpInfoToolsItemInputSchema;
+};
+
+export type McpInfoClientConfigExample = { [key: string]: unknown };
+
+export interface McpInfo {
+  name?: string;
+  version?: string;
+  protocolVersion?: string;
+  transport?: string;
+  endpoint?: string;
+  requiresApiKey?: boolean;
+  tools?: McpInfoToolsItem[];
+  clientConfigExample?: McpInfoClientConfigExample;
+}
+
 export type GetFeedPostsParams = {
 limit?: number;
 /**
@@ -353,6 +537,7 @@ limit?: number;
  */
 cursor?: string | null;
 mode?: GetFeedPostsMode;
+search?: string;
 };
 
 export type GetFeedPostsMode = typeof GetFeedPostsMode[keyof typeof GetFeedPostsMode];
@@ -438,5 +623,74 @@ limit?: number;
 
 export type DeleteScheduledPost200 = {
   ok: boolean;
+};
+
+export type GetD1BudgetParams = {
+days?: number;
+};
+
+export type SyncFeedListBodyMode = typeof SyncFeedListBodyMode[keyof typeof SyncFeedListBodyMode];
+
+
+export const SyncFeedListBodyMode = {
+  replace: 'replace',
+  merge: 'merge',
+} as const;
+
+export type SyncFeedListBody = {
+  listUri: string;
+  mode?: SyncFeedListBodyMode;
+};
+
+export type SyncFeedList200 = {
+  ok?: boolean;
+  addedCount?: number;
+  totalAllowedAuthors?: number;
+};
+
+export type GetAuthStatus200 = {
+  authRequired: boolean;
+};
+
+export type ListStarterPacksParams = {
+actor?: string;
+};
+
+export type ListStarterPacks200StarterPacksItem = { [key: string]: unknown };
+
+export type ListStarterPacks200 = {
+  starterPacks?: ListStarterPacks200StarterPacksItem[];
+  /** @nullable */
+  cursor?: string | null;
+};
+
+export type CreateStarterPackBody = {
+  name: string;
+  description?: string;
+  memberDids: string[];
+  feedUris?: string[];
+};
+
+export type CreateStarterPack201 = {
+  ok?: boolean;
+  uri?: string;
+  listUri?: string;
+  memberCount?: number;
+};
+
+export type PreviewStarterPackParams = {
+uri: string;
+};
+
+export type PreviewStarterPack200MembersItem = { [key: string]: unknown };
+
+export type PreviewStarterPack200 = {
+  uri?: string;
+  listUri?: string;
+  name?: string;
+  /** @nullable */
+  description?: string | null;
+  memberCount?: number;
+  members?: PreviewStarterPack200MembersItem[];
 };
 

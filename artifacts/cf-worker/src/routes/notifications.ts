@@ -1,14 +1,8 @@
 import { Hono } from "hono";
 import type { Env } from "../index";
+import { getAuthenticatedAgent } from "../lib/bsky-session";
 
 const route = new Hono<{ Bindings: Env }>();
-
-async function getAuthenticatedAgent(env: Env) {
-  const { AtpAgent } = await import("@atproto/api");
-  const agent = new AtpAgent({ service: "https://bsky.social" });
-  await agent.login({ identifier: env.BLUESKY_HANDLE, password: env.BLUESKY_APP_PASSWORD });
-  return agent;
-}
 
 // GET /api/bluesky/notifications
 route.get("/bluesky/notifications", async (c) => {
@@ -17,9 +11,9 @@ route.get("/bluesky/notifications", async (c) => {
   }
 
   const cursor = c.req.query("cursor") || undefined;
-  const limit = Math.min(parseInt(c.req.query("limit") || "50", 10), 100);
+  const limit = Math.min(parseInt(c.req.query("limit") || "50", 10) || 50, 100);
   const reasonsRaw = c.req.query("reasons");
-  const reasons = reasonsRaw ? reasonsRaw.split(",") : undefined;
+  const reasons = reasonsRaw ? reasonsRaw.split(",").filter(Boolean) : undefined;
 
   try {
     const agent = await getAuthenticatedAgent(c.env);
@@ -29,6 +23,7 @@ route.get("/bluesky/notifications", async (c) => {
       uri: n.uri,
       cid: n.cid,
       reason: n.reason,
+      reasonSubject: n.reasonSubject ?? null,
       isRead: n.isRead,
       indexedAt: n.indexedAt,
       author: {
@@ -47,7 +42,13 @@ route.get("/bluesky/notifications", async (c) => {
     });
   } catch (err) {
     console.error("listNotifications failed:", err);
-    return c.json({ error: "Failed to fetch notifications" }, 500);
+    return c.json(
+      {
+        error: "Failed to fetch notifications",
+        message: err instanceof Error ? err.message : String(err),
+      },
+      500,
+    );
   }
 });
 
@@ -62,7 +63,13 @@ route.post("/bluesky/notifications/seen", async (c) => {
     return c.json({ ok: true });
   } catch (err) {
     console.error("updateSeenNotifications failed:", err);
-    return c.json({ error: "Failed to mark notifications as seen" }, 500);
+    return c.json(
+      {
+        error: "Failed to mark notifications as seen",
+        message: err instanceof Error ? err.message : String(err),
+      },
+      500,
+    );
   }
 });
 

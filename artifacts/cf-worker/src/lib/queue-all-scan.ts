@@ -96,18 +96,15 @@ export async function runQueueAllScan(env: Env): Promise<void> {
     return;
   }
 
-  const { AtpAgent } = await import("@atproto/api");
+  const { getAuthenticatedAgent } = await import("./bsky-session");
   const { enqueueScheduledUnfollowItems, ensureScheduledUnfollowTable } =
     await import("./scheduled-unfollow");
 
   await ensureScheduledUnfollowTable(env);
 
-  const agent = new AtpAgent({ service: "https://bsky.social" });
+  let agent;
   try {
-    await agent.login({
-      identifier: env.BLUESKY_HANDLE,
-      password: env.BLUESKY_APP_PASSWORD,
-    });
+    agent = await getAuthenticatedAgent(env);
   } catch (err) {
     console.error(
       "[queue-all-scan] Login failed:",

@@ -1,6 +1,7 @@
 import { Hono } from "hono";
-import { eq, desc, and, lt, asc, gt, sql } from "drizzle-orm";
-import { createDb, feedsTable, indexedPostsTable, feedRankedPostsTable } from "../db";
+import { eq, asc, gt, and } from "drizzle-orm";
+import { createDb, feedsTable, feedRankedPostsTable } from "../db";
+import { recordD1Meta } from "../lib/d1-metrics";
 import type { Env } from "../index";
 
 const route = new Hono<{ Bindings: Env }>();
@@ -29,8 +30,10 @@ route.get("/xrpc/app.bsky.feed.describeFeedGenerator", async (c) => {
 
   const feeds = await db.select().from(feedsTable).where(eq(feedsTable.isActive, true));
 
+  c.header("Cache-Control", "public, max-age=60, s-maxage=300");
   return c.json({
     did: serviceDid,
+    acceptsInteractions: true,
     feeds: feeds.map((f) => ({
       uri: `at://${publisherDid}/app.bsky.feed.generator/${f.recordName}`,
     })),
@@ -40,18 +43,14 @@ route.get("/xrpc/app.bsky.feed.describeFeedGenerator", async (c) => {
 route.get("/xrpc/app.bsky.feed.getFeedSkeleton", async (c) => {
   const db = createDb(c.env.DB);
   const feedUri = c.req.query("feed");
-  const limit = Math.min(parseInt(c.req.query("limit") || "30", 10), 100);
+  const limit = Math.min(Math.max(1, parseInt(c.req.query("limit") || "30", 10) || 30), 100);
   const cursor = c.req.query("cursor");
 
-  // ── Geo context from Cloudflare ──────────────────────────────────────────
-  // CF populates request.cf with geographic metadata at the edge PoP closest
-  // to the requester. We surface these as response headers so the dashboard
-  // and ATProto clients can see which region served the request.
   const cf = (c.req.raw as { cf?: Record<string, unknown> }).cf ?? {};
-  const country  = (cf["country"]  as string | undefined) ?? "XX";
+  const country = (cf["country"] as string | undefined) ?? "XX";
   const continent = (cf["continent"] as string | undefined) ?? "unknown";
-  const colo     = (cf["colo"]     as string | undefined) ?? "unknown";
-  const region   = (cf["region"]   as string | undefined) ?? "";
+  const colo = (cf["colo"] as string | undefined) ?? "unknown";
+  const region = (cf["region"] as string | undefined) ?? "";
 
   if (!feedUri) {
     return c.json({ error: "MissingFeed", message: "feed parameter required" }, 400);
@@ -60,76 +59,76 @@ route.get("/xrpc/app.bsky.feed.getFeedSkeleton", async (c) => {
   const parts = feedUri.split("/");
   const algoName = parts[parts.length - 1];
 
-  const [feed] = await db
-    .select()
-    .from(feedsTable)
-    .where(eq(feedsTable.recordName, algoName));
-
+  const [feed] = await db.select().from(feedsTable).where(eq(feedsTable.recordName, algoName));
   if (!feed) {
     return c.json({ error: "UnsupportedAlgorithm", message: `Unknown feed: ${algoName}` }, 404);
   }
 
   try {
-    // ── Feed skeleton strategy ────────────────────────────────────────────────
-    // Cursor format for ranked pages:  "r::<rankOffset>" (e.g. "r::30")
-    // Cursor format for recency pages: "<indexedAt>::<cid>"
-    //
-    // FIRST PAGE (no cursor): always start with the N most-recently-indexed
-    // posts so fresh content appears immediately in the Bluesky app, then
-    // backfill remaining slots with precomputed ranked posts (excluding dupes).
-    // This guarantees that posts indexed minutes ago surface at the top even
-    // if the ranking cron hasn't scored them yet.
-    //
-    // SUBSEQUENT PAGES (with cursor): ranked offset pagination as before,
-    // falling back to indexedAt recency when ranked table is empty.
-
     const isRankedCursor = cursor?.startsWith("r::");
     const rankOffset = isRankedCursor ? parseInt(cursor!.slice(3), 10) || 0 : 0;
-    const feedTagCondition = sql`instr(',' || ${indexedPostsTable.algoTags} || ',', ',' || ${feed.recordName} || ',') > 0`;
+    const reqId = crypto.randomUUID().slice(0, 12);
 
-    let skeleton: { post: string }[];
+    type SkeletonItem = { post: string; feedContext?: string };
+    let skeleton: SkeletonItem[] = [];
     let nextCursor: string | undefined;
 
     if (!cursor) {
-      // ── First page: recent-first hybrid ──────────────────────────────────
-      // Fetch the most recently indexed posts for this feed (guaranteed fresh).
-      const RECENT_SLOTS = Math.min(10, limit);
-      const recentRows = await db
-        .select({ uri: indexedPostsTable.uri })
-        .from(indexedPostsTable)
-        .where(feedTagCondition)
-        .orderBy(desc(indexedPostsTable.indexedAt))
-        .limit(RECENT_SLOTS);
+      // First page: hybrid recent-first (from post_tags index, reads ≤10 rows) + precomputed ranked posts
+      const RECENT_SLOTS = feed.rankingMode === "chronological" ? limit : Math.min(10, limit);
 
+      const recentRes = await c.env.DB.prepare(
+        `SELECT uri FROM post_tags WHERE tag = ? ORDER BY indexed_at DESC LIMIT ?`,
+      )
+        .bind(feed.recordName, RECENT_SLOTS)
+        .all<{ uri: string }>();
+      await recordD1Meta(c.env, recentRes.meta, 1);
+
+      const recentRows = recentRes.results ?? [];
       const recentUriSet = new Set(recentRows.map((r) => r.uri));
-
-      // Fill remaining slots with top-ranked posts not already in recent set.
       const remainingSlots = limit - recentRows.length;
-      let rankedFiller: { post: string }[] = [];
+      let rankedFiller: SkeletonItem[] = [];
+
       if (remainingSlots > 0) {
         const ranked = await db
           .select({ postUri: feedRankedPostsTable.postUri })
           .from(feedRankedPostsTable)
           .where(eq(feedRankedPostsTable.feedId, feed.id))
           .orderBy(asc(feedRankedPostsTable.rank))
-          .limit(remainingSlots + RECENT_SLOTS); // fetch extra to cover dupes
+          .limit(remainingSlots + RECENT_SLOTS);
+
         rankedFiller = ranked
           .filter((r) => !recentUriSet.has(r.postUri))
           .slice(0, remainingSlots)
-          .map((r) => ({ post: r.postUri }));
+          .map((r) => ({
+            post: r.postUri,
+            feedContext: `${feed.recordName}:ranked`,
+          }));
       }
 
       skeleton = [
-        ...recentRows.map((r) => ({ post: r.uri })),
+        ...recentRows.map((r) => ({
+          post: r.uri,
+          feedContext: `${feed.recordName}:recent`,
+        })),
         ...rankedFiller,
       ];
 
-      // Next cursor: ranked offset starting after the filler we consumed.
-      if (rankedFiller.length >= remainingSlots) {
+      if (rankedFiller.length >= remainingSlots && remainingSlots > 0) {
         nextCursor = `r::${rankedFiller.length + RECENT_SLOTS}`;
+      } else if (recentRows.length >= limit) {
+        // Chronological pagination fallback
+        const lastUri = recentRows[recentRows.length - 1]?.uri;
+        if (lastUri) {
+          const tsRow = await c.env.DB.prepare(
+            "SELECT indexed_at FROM post_tags WHERE uri = ? AND tag = ? LIMIT 1",
+          )
+            .bind(lastUri, feed.recordName)
+            .first<{ indexed_at: string }>();
+          if (tsRow?.indexed_at) nextCursor = `${tsRow.indexed_at}::0`;
+        }
       }
     } else if (isRankedCursor || rankOffset > 0) {
-      // ── Subsequent ranked pages ───────────────────────────────────────────
       const ranked = await db
         .select({ postUri: feedRankedPostsTable.postUri })
         .from(feedRankedPostsTable)
@@ -137,68 +136,115 @@ route.get("/xrpc/app.bsky.feed.getFeedSkeleton", async (c) => {
           and(
             eq(feedRankedPostsTable.feedId, feed.id),
             gt(feedRankedPostsTable.rank, rankOffset),
-          )
+          ),
         )
         .orderBy(asc(feedRankedPostsTable.rank))
         .limit(limit);
 
-      skeleton = ranked.map((r) => ({ post: r.postUri }));
+      skeleton = ranked.map((r) => ({
+        post: r.postUri,
+        feedContext: `${feed.recordName}:ranked`,
+      }));
       if (ranked.length >= limit) {
         nextCursor = `r::${rankOffset + limit}`;
       }
     } else {
-      // ── Recency cursor page (fallback when no ranked data) ────────────────
-      const conditions = [feedTagCondition];
       const [ts] = cursor.split("::");
-      if (ts) conditions.push(lt(indexedPostsTable.indexedAt, ts));
+      const rowsRes = await c.env.DB.prepare(
+        `SELECT uri, indexed_at FROM post_tags
+         WHERE tag = ? ${ts ? "AND indexed_at < ?" : ""}
+         ORDER BY indexed_at DESC
+         LIMIT ?`,
+      )
+        .bind(...(ts ? [feed.recordName, ts, limit] : [feed.recordName, limit]))
+        .all<{ uri: string; indexed_at: string }>();
 
-      const posts = await db
-        .select()
-        .from(indexedPostsTable)
-        .where(and(...conditions))
-        .orderBy(desc(indexedPostsTable.indexedAt))
-        .limit(limit);
-
-      skeleton = posts.map((p) => ({ post: p.uri }));
-      if (posts.length >= limit) {
-        const last = posts[posts.length - 1];
-        nextCursor = `${last.indexedAt}::${last.cid}`;
+      await recordD1Meta(c.env, rowsRes.meta, 1);
+      const rows = rowsRes.results ?? [];
+      skeleton = rows.map((r) => ({
+        post: r.uri,
+        feedContext: `${feed.recordName}:recent`,
+      }));
+      if (rows.length >= limit) {
+        const last = rows[rows.length - 1];
+        nextCursor = `${last.indexed_at}::0`;
       }
     }
 
-    // ── Edge caching — feed skeletons are public and shared across all users.
-    // CF edge PoPs worldwide will cache the response for 30s, slashing latency
-    // for readers in US, EU, APAC without hitting D1 on every request.
-    // Browser/ATProto clients revalidate every 15s.
     c.header("Cache-Control", "public, max-age=15, s-maxage=30, stale-while-revalidate=60");
     c.header("CDN-Cache-Control", "max-age=30");
     c.header("Vary", "Accept");
-
-    // ── Geo routing headers — visible in dashboard diagnostics ───────────────
-    c.header("X-Served-Country",   country);
+    c.header("X-Served-Country", country);
     c.header("X-Served-Continent", continent);
-    c.header("X-Served-Colo",      colo);
+    c.header("X-Served-Colo", colo);
     if (region) c.header("X-Served-Region", region);
 
-    return c.json({ feed: skeleton, cursor: nextCursor });
+    return c.json({ feed: skeleton, cursor: nextCursor, reqId });
   } catch (err) {
     console.error(`Error serving feed ${algoName}:`, err);
     return c.json({ error: "InternalServerError" }, 500);
   }
 });
 
-// ── Geo info endpoint — lets the dashboard show which CF PoP is serving ──────
+/**
+ * ATProto Feed Feedback Loop (`app.bsky.feed.sendInteractions`).
+ * Captures interactionSeen, interactionLike, interactionRepost, requestMore,
+ * and requestLess events so `precomputeFeedRankings` adapts to real user signals.
+ */
+route.post("/xrpc/app.bsky.feed.sendInteractions", async (c) => {
+  let body: {
+    interactions?: Array<{
+      item?: string;
+      event?: string;
+      feedContext?: string;
+      reqId?: string;
+    }>;
+  };
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ error: "InvalidRequest", message: "Invalid JSON body" }, 400);
+  }
+
+  const interactions = Array.isArray(body.interactions) ? body.interactions.slice(0, 50) : [];
+  if (interactions.length === 0) return c.json({});
+
+  const stmts: D1PreparedStatement[] = [];
+  for (const item of interactions) {
+    if (!item.item || !item.event) continue;
+    const feedSlug = item.feedContext?.split(":")[0] ?? "unknown";
+    stmts.push(
+      c.env.DB.prepare(
+        `INSERT INTO feed_interactions (feed_uri, item_uri, event, feed_context, req_id)
+         VALUES (?, ?, ?, ?, ?)`,
+      ).bind(
+        feedSlug,
+        String(item.item),
+        String(item.event),
+        item.feedContext ? String(item.feedContext) : null,
+        item.reqId ? String(item.reqId) : null,
+      ),
+    );
+  }
+
+  if (stmts.length > 0) {
+    await c.env.DB.batch(stmts).catch(() => {});
+  }
+
+  return c.json({});
+});
+
 route.get("/api/geo", (c) => {
   const cf = (c.req.raw as { cf?: Record<string, unknown> }).cf ?? {};
   return c.json({
-    country:    (cf["country"]   as string | undefined) ?? "XX",
-    continent:  (cf["continent"] as string | undefined) ?? "unknown",
-    colo:       (cf["colo"]      as string | undefined) ?? "unknown",
-    city:       (cf["city"]      as string | undefined) ?? null,
-    region:     (cf["region"]    as string | undefined) ?? null,
-    latitude:   (cf["latitude"]  as string | undefined) ?? null,
-    longitude:  (cf["longitude"] as string | undefined) ?? null,
-    timezone:   (cf["timezone"]  as string | undefined) ?? null,
+    country: (cf["country"] as string | undefined) ?? "XX",
+    continent: (cf["continent"] as string | undefined) ?? "unknown",
+    colo: (cf["colo"] as string | undefined) ?? "unknown",
+    city: (cf["city"] as string | undefined) ?? null,
+    region: (cf["region"] as string | undefined) ?? null,
+    latitude: (cf["latitude"] as string | undefined) ?? null,
+    longitude: (cf["longitude"] as string | undefined) ?? null,
+    timezone: (cf["timezone"] as string | undefined) ?? null,
   });
 });
 

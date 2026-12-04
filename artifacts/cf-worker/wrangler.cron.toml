@@ -10,52 +10,20 @@ binding = "DB"
 database_name = "feedforge-db"
 database_id = "6d1329cc-e8b9-4183-bbf6-42ede9a83b74"
 
-# ─── Cron triggers ─────────────────────────────────────────────────────────────
-# Split by resource profile so each invocation gets its own fresh 10ms CPU /
-# 50-subrequest free-tier budget instead of every job sharing one tick's
-# scraps. See the "Why split?" comment in src/cron.ts for the full rationale.
-#
-# This account's actual cron trigger cap is 3 total (confirmed via the
-# Cloudflare API — not the 5 the generic docs error message references), so
-# there is exactly one trigger per resource group. Daily cleanup has no
-# dedicated trigger — it's folded into the 2-59/3 tick, gated to run once/day.
-#   */3        — jetstream firehose indexing (CPU-heavy, isolated)
-#   1-59/3     — follow/unfollow queues + discovery (subrequest-heavy)
-#   2-59/3     — indexing/scoring/ranking/posting (D1-heavy) + daily cleanup
+# ─── Cron trigger ─────────────────────────────────────────────────────────────
+# Consolidated to a single trigger ("*/3 * * * *") — 480 invocations/day instead
+# of 1,440/day across 3 overlapping schedules. src/cron.ts rotates job families
+# across tick slots so each invocation stays safely inside Cloudflare Free's
+# 10ms active CPU and 50-subrequest budgets.
 [triggers]
-crons = ["*/3 * * * *", "1-59/3 * * * *", "2-59/3 * * * *"]
+crons = ["*/3 * * * *"]
 
-# ─── CPU time — hard free-tier constraint, cannot be raised ────────────────────
-# Cloudflare rejects any `[limits] cpu_ms` override on the Free plan ("CPU
-# limits are not supported for the Free plan") — every invocation gets a
-# fixed, non-configurable 10ms of *active* CPU time (I/O waits are free, but
-# JSON parsing of Bluesky API responses, D1 row mapping, and crypto in
-# agent.login() all count). Live logs confirmed "Exceeded CPU Limit" killing
-# the indexer/jetstream/scheduled-follow jobs mid-run — this is the real
-# reason cron jobs looked like they randomly "froze" and feeds needed a
-# manual trigger. Since the limit can't be raised, both cron.ts groups now
-# rotate through only 1-2 jobs per invocation instead of running everything
-# in one shared 10ms budget — see the per-group comments below.
-#
 # ─── Smart Placement ───────────────────────────────────────────────────────────
-# Write-heavy / D1-heavy workload — Smart Placement correctly anchors this worker
-# near D1's primary region. Cron latency is not user-facing so this is fine.
+# Write-heavy / D1-heavy workload — Smart Placement anchors near D1's primary region.
 [placement]
 mode = "smart"
 
-# ─── Durable Objects — DISABLED (free-tier quota exhaustion) ──────────────────
-# JetstreamConsumerDO was reverted: Cloudflare bills incoming DO WebSocket
-# messages at 20:1 against the DO free-tier request quota (100K/day). At
-# Bluesky's firehose volume this exhausts quota in hours. Cron approach is free.
-# Re-enable binding + v1 migration on a paid plan — see jetstream-do.ts.
-#
-# [[durable_objects.bindings]]
-# name = "JETSTREAM_DO"
-# class_name = "JetstreamConsumerDO"
-
-# Migration history — Cloudflare requires the full chain in order.
-# v1: originally created JetstreamConsumerDO (already applied on Cloudflare)
-# v2: deletes it — required so Cloudflare allows removing the class export
+# Migration history — kept for reference (DO deleted in v2 to avoid free-tier 20:1 WS billing).
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["JetstreamConsumerDO"]
