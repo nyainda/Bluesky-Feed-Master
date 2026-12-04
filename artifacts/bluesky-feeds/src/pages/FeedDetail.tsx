@@ -42,6 +42,7 @@ import {
   Zap,
 } from "lucide-react";
 import PageHeader from "@/components/PageHeader";
+import ApiErrorAlert from "@/components/ApiErrorAlert";
 import FeedRulesPanel from "@/components/feeds/FeedRulesPanel";
 import FeedPreviewPane from "@/components/feeds/FeedPreviewPane";
 import { Button } from "@/components/ui/button";
@@ -76,7 +77,14 @@ export default function FeedDetail() {
   const feedId = parseInt(params?.id || "0", 10);
   const queryClient = useQueryClient();
 
-  const { data: feed, isLoading } = useGetFeed(feedId, {
+  const {
+    data: feed,
+    isLoading,
+    isError: feedError,
+    error: feedErrObj,
+    refetch: refetchFeed,
+    isFetching: fetchingFeed,
+  } = useGetFeed(feedId, {
     query: { queryKey: getGetFeedQueryKey(feedId), enabled: feedId > 0 },
   });
   const { data: keywords = [] } = useGetFeedKeywords(feedId, {
@@ -149,6 +157,22 @@ export default function FeedDetail() {
   useEffect(() => {
     if (boostSettings && !boostForm) setBoostForm(boostSettings);
   }, [boostSettings, boostForm]);
+
+  if (feedError) {
+    return (
+      <div className="space-y-4">
+        <Link href="/feeds" className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
+          <ArrowLeft className="h-3.5 w-3.5" /> Back to Feeds
+        </Link>
+        <ApiErrorAlert
+          title="Could not load feed configuration"
+          error={feedErrObj}
+          onRetry={() => refetchFeed()}
+          retrying={fetchingFeed}
+        />
+      </div>
+    );
+  }
 
   if (!feedId || (!isLoading && !feed)) {
     return (

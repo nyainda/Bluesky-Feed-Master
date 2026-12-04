@@ -35,23 +35,67 @@ function serializeFeed(
 }
 
 async function getFeedWithCount(env: Env, id: number) {
-  const db = createDb(env.DB);
-  const [feed] = await db.select().from(feedsTable).where(eq(feedsTable.id, id));
-  if (!feed) return null;
+  let feedRow: typeof feedsTable.$inferSelect | undefined;
+  try {
+    const db = createDb(env.DB);
+    const rows = await db.select().from(feedsTable).where(eq(feedsTable.id, id));
+    feedRow = rows[0];
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (!msg.includes("no such column")) throw err;
+    const legacy = await env.DB.prepare(
+      `SELECT id, record_name AS recordName, display_name AS displayName, description, avatar_url AS avatarUrl,
+              is_active AS isActive, published_at AS publishedAt, created_at AS createdAt, updated_at AS updatedAt
+       FROM feeds WHERE id = ?`,
+    )
+      .bind(id)
+      .first<Omit<typeof feedsTable.$inferSelect, "rankingMode" | "filterConfigJson">>();
+    if (legacy) {
+      feedRow = {
+        ...legacy,
+        isActive: Boolean(legacy.isActive),
+        rankingMode: "balanced",
+        filterConfigJson: "{}",
+      };
+    }
+  }
+  if (!feedRow) return null;
 
   const statsList = await getFeedStatsCached(env);
   const stats = statsList.find((s) => s.feedId === id);
-  return serializeFeed(feed, stats);
+  return serializeFeed(feedRow, stats);
 }
 
 route.get("/feeds", async (c) => {
-  const db = createDb(c.env.DB);
-  const [feeds, statsList] = await Promise.all([
-    db.select().from(feedsTable).orderBy(feedsTable.createdAt),
-    getFeedStatsCached(c.env),
-  ]);
-  const statsMap = new Map(statsList.map((s) => [s.feedId, s]));
-  return c.json(feeds.map((f) => serializeFeed(f, statsMap.get(f.id))));
+  try {
+    let feeds: Array<typeof feedsTable.$inferSelect> = [];
+    try {
+      const db = createDb(c.env.DB);
+      feeds = await db.select().from(feedsTable).orderBy(feedsTable.createdAt);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!msg.includes("no such column")) throw err;
+      const legacy = await c.env.DB.prepare(
+        `SELECT id, record_name AS recordName, display_name AS displayName, description, avatar_url AS avatarUrl,
+                is_active AS isActive, published_at AS publishedAt, created_at AS createdAt, updated_at AS updatedAt
+         FROM feeds ORDER BY created_at ASC`,
+      ).all<Omit<typeof feedsTable.$inferSelect, "rankingMode" | "filterConfigJson">>();
+      feeds = (legacy.results ?? []).map((r) => ({
+        ...r,
+        isActive: Boolean(r.isActive),
+        rankingMode: "balanced",
+        filterConfigJson: "{}",
+      }));
+    }
+
+    const statsList = await getFeedStatsCached(c.env);
+    const statsMap = new Map(statsList.map((s) => [s.feedId, s]));
+    return c.json(feeds.map((f) => serializeFeed(f, statsMap.get(f.id))));
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error("[feeds] list failed:", message);
+    return c.json({ error: "Database error", message }, 500);
+  }
 });
 
 route.post("/feeds", async (c) => {

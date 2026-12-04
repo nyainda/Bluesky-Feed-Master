@@ -23,6 +23,7 @@ import {
   Trash2,
 } from "lucide-react";
 import PageHeader from "@/components/PageHeader";
+import ApiErrorAlert from "@/components/ApiErrorAlert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -65,7 +66,7 @@ export default function Feeds() {
   const [, navigate] = useLocation();
   const queryClient = useQueryClient();
 
-  const { data: feeds, isLoading } = useListFeeds();
+  const { data: feeds, isLoading, isError, error, refetch, isFetching } = useListFeeds();
   const createFeedMut = useCreateFeed();
   const addKeywordMut = useAddFeedKeyword();
   const updateFeedMut = useUpdateFeed();
@@ -275,13 +276,22 @@ export default function Feeds() {
       </div>
 
       {/* Feed List */}
+      {isError && (
+        <ApiErrorAlert
+          title="Could not load your custom feeds"
+          error={error}
+          onRetry={() => refetch()}
+          retrying={isFetching}
+        />
+      )}
+
       {isLoading ? (
         <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
           {[1, 2, 3].map((i) => (
             <Card key={i} className="h-48 animate-pulse bg-muted/40" />
           ))}
         </div>
-      ) : filtered.length === 0 ? (
+      ) : isError ? null : filtered.length === 0 ? (
         <Card className="border-dashed py-14 text-center">
           <CardContent className="space-y-3">
             <Sparkles className="mx-auto h-8 w-8 text-primary/70" />
