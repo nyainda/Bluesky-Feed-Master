@@ -244,6 +244,10 @@ paths:
             type: string
             enum: [recent, ranked]
             default: recent
+        - name: search
+          in: query
+          schema:
+            type: string
       responses:
         "200":
           description: Posts page
@@ -579,13 +583,11 @@ paths:
       summary: Get people you follow who do not follow you back
       responses:
         "200":
-          description: List of users not following back
+          description: Paginated list of users not following back
           content:
             application/json:
               schema:
-                type: array
-                items:
-                  $ref: "#/components/schemas/AudienceUser"
+                $ref: "#/components/schemas/AudiencePage"
 
   /bluesky/bulk-follow:
     post:
@@ -800,6 +802,225 @@ paths:
               schema:
                 $ref: "#/components/schemas/FollowerSnapshot"
 
+  /stats/pulse:
+    get:
+      operationId: getStatsPulse
+      tags: [stats]
+      summary: Consolidated live pulse (unread notifications, cron health, D1 budget)
+      responses:
+        "200":
+          description: System pulse
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatsPulse"
+
+  /stats/budget:
+    get:
+      operationId: getD1Budget
+      tags: [stats]
+      summary: Cloudflare D1 daily row reads/writes and CPU budget telemetry
+      parameters:
+        - name: days
+          in: query
+          schema:
+            type: integer
+            default: 14
+      responses:
+        "200":
+          description: D1 budget telemetry
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/D1BudgetResponse"
+
+  /feeds/{id}/interactions:
+    get:
+      operationId: getFeedInteractions
+      tags: [feeds]
+      summary: Interaction telemetry from app.bsky.feed.sendInteractions
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Feed interaction summary
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FeedInteractionsSummary"
+
+  /feeds/{id}/sync-list:
+    post:
+      operationId: syncFeedList
+      tags: [feeds]
+      summary: Import members from a Bluesky List or Starter Pack into a feed's allowlist
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                listUri:
+                  type: string
+                mode:
+                  type: string
+                  enum: [replace, merge]
+              required: [listUri]
+      responses:
+        "200":
+          description: List members synced
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  addedCount:
+                    type: integer
+                  totalAllowedAuthors:
+                    type: integer
+
+  /auth/status:
+    get:
+      operationId: getAuthStatus
+      tags: [health]
+      summary: Check whether ADMIN_API_KEY protection is enabled
+      responses:
+        "200":
+          description: Auth status
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  authRequired:
+                    type: boolean
+                required: [authRequired]
+
+  /mcp/info:
+    get:
+      operationId: getMcpInfo
+      tags: [health]
+      summary: Remote MCP server metadata, tool catalog, and client config
+      responses:
+        "200":
+          description: MCP metadata
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/McpInfo"
+
+  /bluesky/starter-packs:
+    get:
+      operationId: listStarterPacks
+      tags: [stats]
+      summary: List Bluesky Starter Packs for an actor
+      parameters:
+        - name: actor
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Starter packs list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  starterPacks:
+                    type: array
+                    items:
+                      type: object
+                  cursor:
+                    type: ["string", "null"]
+    post:
+      operationId: createStarterPack
+      tags: [stats]
+      summary: Publish a new Bluesky Starter Pack backed by a curated list
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                description:
+                  type: string
+                memberDids:
+                  type: array
+                  items:
+                    type: string
+                feedUris:
+                  type: array
+                  items:
+                    type: string
+              required: [name, memberDids]
+      responses:
+        "201":
+          description: Starter pack published
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  uri:
+                    type: string
+                  listUri:
+                    type: string
+                  memberCount:
+                    type: integer
+
+  /bluesky/starter-pack-preview:
+    get:
+      operationId: previewStarterPack
+      tags: [stats]
+      summary: Preview members of a Bluesky Starter Pack or List URI
+      parameters:
+        - name: uri
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Starter pack preview
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  uri:
+                    type: string
+                  listUri:
+                    type: string
+                  name:
+                    type: string
+                  description:
+                    type: ["string", "null"]
+                  memberCount:
+                    type: integer
+                  members:
+                    type: array
+                    items:
+                      type: object
+
 components:
   schemas:
     HealthStatus:
@@ -807,8 +1028,50 @@ components:
       properties:
         status:
           type: string
+        runtime:
+          type: string
+        version:
+          type: string
       required:
         - status
+
+    FeedFilterConfig:
+      type: object
+      properties:
+        matchMode:
+          type: string
+          enum: [any, all]
+        excludeKeywords:
+          type: array
+          items:
+            type: string
+        langs:
+          type: array
+          items:
+            type: string
+        mediaOnly:
+          type: string
+          enum: [all, images, video, links, alt_text]
+        excludeReplies:
+          type: boolean
+        minChars:
+          type: integer
+        minLikes:
+          type: integer
+        minAuthorScore:
+          type: integer
+        allowedAuthors:
+          type: array
+          items:
+            type: string
+        blockedAuthors:
+          type: array
+          items:
+            type: string
+        sourceLists:
+          type: array
+          items:
+            type: string
 
     Feed:
       type: object
@@ -821,12 +1084,24 @@ components:
           type: string
         description:
           type: ["string", "null"]
+        avatarUrl:
+          type: ["string", "null"]
         isActive:
           type: boolean
+        rankingMode:
+          type: string
+        filterConfig:
+          $ref: "#/components/schemas/FeedFilterConfig"
         publishedAt:
           type: ["string", "null"]
         postCount:
           type: integer
+        postsLast1h:
+          type: integer
+        postsLast24h:
+          type: integer
+        lastIndexedAt:
+          type: ["string", "null"]
         createdAt:
           type: string
         updatedAt:
@@ -849,6 +1124,10 @@ components:
           type: string
         description:
           type: ["string", "null"]
+        rankingMode:
+          type: ["string", "null"]
+        filterConfig:
+          $ref: "#/components/schemas/FeedFilterConfig"
       required:
         - recordName
         - displayName
@@ -862,6 +1141,12 @@ components:
           type: ["string", "null"]
         isActive:
           type: ["boolean", "null"]
+        avatarUrl:
+          type: ["string", "null"]
+        rankingMode:
+          type: ["string", "null"]
+        filterConfig:
+          $ref: "#/components/schemas/FeedFilterConfig"
 
     Keyword:
       type: object
@@ -871,6 +1156,8 @@ components:
         feedId:
           type: integer
         keyword:
+          type: string
+        kind:
           type: string
         createdAt:
           type: string
@@ -885,6 +1172,9 @@ components:
       properties:
         keyword:
           type: string
+        kind:
+          type: string
+          enum: [include, exclude]
       required:
         - keyword
 
@@ -912,6 +1202,14 @@ components:
         replies:
           type: integer
         quotes:
+          type: integer
+        langs:
+          type: string
+        hasMedia:
+          type: integer
+        hasAltText:
+          type: integer
+        isReply:
           type: integer
         engagementSyncedAt:
           type: ["string", "null"]
@@ -1209,6 +1507,12 @@ components:
           type: integer
         failed:
           type: integer
+        enqueued:
+          type: integer
+        skipped:
+          type: integer
+        message:
+          type: string
         errors:
           type: array
           items:
@@ -1216,7 +1520,6 @@ components:
       required:
         - succeeded
         - failed
-        - errors
 
     TopPost:
       type: object
@@ -1376,18 +1679,46 @@ components:
           type: array
           items:
             type: string
+        threadPosts:
+          type: array
+          items:
+            type: string
         isThread:
           type: boolean
+        langs:
+          type: array
+          items:
+            type: string
+        quote:
+          type: object
+          properties:
+            uri:
+              type: string
+            cid:
+              type: string
+        images:
+          type: array
+          items:
+            type: object
+            properties:
+              dataBase64:
+                type: string
+              mimeType:
+                type: string
+              alt:
+                type: string
       required:
         - text
 
     ComposeResult:
       type: object
       properties:
+        success:
+          type: boolean
         uri:
-          type: string
+          type: ["string", "null"]
         cid:
-          type: string
+          type: ["string", "null"]
         uris:
           type: array
           items:
@@ -1560,3 +1891,140 @@ components:
         - followsCount
         - postsCount
         - recordedAt
+
+    StatsPulse:
+      type: object
+      properties:
+        ok:
+          type: boolean
+        unreadCount:
+          type: integer
+        cron:
+          type: object
+          properties:
+            active:
+              type: boolean
+            isHealthy:
+              type: boolean
+            lastCronTick:
+              type: ["string", "null"]
+            lastSlot:
+              type: ["string", "null"]
+            jetstreamLastRun:
+              type: ["string", "null"]
+            jetstreamLastIndexed:
+              type: integer
+            jetstreamLastEvents:
+              type: integer
+            lagSeconds:
+              type: ["integer", "null"]
+        budget:
+          type: object
+          properties:
+            day:
+              type: string
+            rowsRead:
+              type: integer
+            rowsWritten:
+              type: integer
+            queries:
+              type: integer
+            readPct:
+              type: number
+            writePct:
+              type: number
+        limits:
+          type: object
+          properties:
+            rowsReadPerDay:
+              type: integer
+            rowsWrittenPerDay:
+              type: integer
+            cronCpuMs:
+              type: integer
+
+    D1BudgetResponse:
+      type: object
+      properties:
+        limits:
+          type: object
+          properties:
+            rowsReadPerDay:
+              type: integer
+            rowsWrittenPerDay:
+              type: integer
+            cronCpuMs:
+              type: integer
+        today:
+          type: object
+          properties:
+            day:
+              type: string
+            rowsRead:
+              type: integer
+            rowsWritten:
+              type: integer
+            queries:
+              type: integer
+            readPct:
+              type: number
+            writePct:
+              type: number
+        history:
+          type: array
+          items:
+            type: object
+            properties:
+              day:
+                type: string
+              rowsRead:
+                type: integer
+              rowsWritten:
+                type: integer
+              queries:
+                type: integer
+
+    FeedInteractionsSummary:
+      type: object
+      properties:
+        feedId:
+          type: integer
+        feedUri:
+          type: string
+        summary:
+          type: object
+          additionalProperties:
+            type: integer
+        recent:
+          type: array
+          items:
+            type: object
+
+    McpInfo:
+      type: object
+      properties:
+        name:
+          type: string
+        version:
+          type: string
+        protocolVersion:
+          type: string
+        transport:
+          type: string
+        endpoint:
+          type: string
+        requiresApiKey:
+          type: boolean
+        tools:
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+              description:
+                type: string
+              inputSchema:
+                type: object
+        clientConfigExample:
+          type: object

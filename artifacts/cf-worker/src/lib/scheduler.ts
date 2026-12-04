@@ -7,6 +7,9 @@ import type { Env } from "../index";
  * Finds all pending posts whose scheduled_at has passed and posts them to Bluesky.
  * Threads are posted sequentially with a 500 ms pause between parts.
  */
+import { RichText } from "@atproto/api";
+import { getAuthenticatedAgent } from "./bsky-session";
+
 export async function runScheduler(env: Env): Promise<void> {
   if (!env.BLUESKY_HANDLE || !env.BLUESKY_APP_PASSWORD) {
     console.log("[scheduler] BLUESKY credentials not set — skipping.");
@@ -42,12 +45,10 @@ export async function runScheduler(env: Env): Promise<void> {
 
   console.log(`[scheduler] ${due.length} post(s) due — sending now.`);
 
-  const { AtpAgent, RichText } = await import("@atproto/api");
+  const agent = await getAuthenticatedAgent(env);
 
   for (const post of due) {
     try {
-      const agent = new AtpAgent({ service: "https://bsky.social" });
-      await agent.login({ identifier: env.BLUESKY_HANDLE, password: env.BLUESKY_APP_PASSWORD });
 
       async function postPart(
         text: string,

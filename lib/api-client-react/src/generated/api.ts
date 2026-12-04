@@ -22,7 +22,6 @@ import type {
 import type {
   ActivityBucket,
   AudiencePage,
-  AudienceUser,
   AuthorStat,
   BestTimeResponse,
   BlueskyFeedInfo,
@@ -34,13 +33,19 @@ import type {
   CreateFeedBody,
   CreateKeywordBody,
   CreateScheduledPostBody,
+  CreateStarterPack201,
+  CreateStarterPackBody,
+  D1BudgetResponse,
   DailyBucket,
   DeleteScheduledPost200,
   EngagementOverview,
   Feed,
+  FeedInteractionsSummary,
   FeedRanking,
   FirehoseStatus,
   FollowerSnapshot,
+  GetAuthStatus200,
+  GetD1BudgetParams,
   GetEngagementOverviewParams,
   GetFeedPostsParams,
   GetFollowersParams,
@@ -52,12 +57,20 @@ import type {
   Keyword,
   KeywordStat,
   ListPostsParams,
+  ListStarterPacks200,
+  ListStarterPacksParams,
+  McpInfo,
   MyPostsResponse,
   PostsPage,
+  PreviewStarterPack200,
+  PreviewStarterPackParams,
   PublishFeedResult,
   ScheduledPost,
   StatsOverview,
+  StatsPulse,
   SyncEngagementBody,
+  SyncFeedList200,
+  SyncFeedListBody,
   SyncResult,
   TopPost,
   UnfollowNonFollowersBody,
@@ -2185,9 +2198,9 @@ export const getGetNotFollowingBackUrl = () => {
 /**
  * @summary Get people you follow who do not follow you back
  */
-export const getNotFollowingBack = async ( options?: RequestInit): Promise<AudienceUser[]> => {
+export const getNotFollowingBack = async ( options?: RequestInit): Promise<AudiencePage> => {
 
-  return customFetch<AudienceUser[]>(getGetNotFollowingBackUrl(),
+  return customFetch<AudiencePage>(getGetNotFollowingBackUrl(),
   {
     ...options,
     method: 'GET'
@@ -3132,4 +3145,705 @@ export const useSnapshotFollowers = <TError = ErrorType<unknown>,
       > => {
       return useMutation(getSnapshotFollowersMutationOptions(options));
     }
+
+export const getGetStatsPulseUrl = () => {
+
+
+
+
+  return `/api/stats/pulse`
+}
+
+/**
+ * @summary Consolidated live pulse (unread notifications, cron health, D1 budget)
+ */
+export const getStatsPulse = async ( options?: RequestInit): Promise<StatsPulse> => {
+
+  return customFetch<StatsPulse>(getGetStatsPulseUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetStatsPulseQueryKey = () => {
+    return [
+    `/api/stats/pulse`
+    ] as const;
+    }
+
+
+export const getGetStatsPulseQueryOptions = <TData = Awaited<ReturnType<typeof getStatsPulse>>, TError = ErrorType<unknown>>( options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getStatsPulse>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetStatsPulseQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getStatsPulse>>> = ({ signal }) => getStatsPulse({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getStatsPulse>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type GetStatsPulseQueryResult = NonNullable<Awaited<ReturnType<typeof getStatsPulse>>>
+export type GetStatsPulseQueryError = ErrorType<unknown>
+
+
+/**
+ * @summary Consolidated live pulse (unread notifications, cron health, D1 budget)
+ */
+
+export function useGetStatsPulse<TData = Awaited<ReturnType<typeof getStatsPulse>>, TError = ErrorType<unknown>>(
+  options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getStatsPulse>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getGetStatsPulseQueryOptions(options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getGetD1BudgetUrl = (params?: GetD1BudgetParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/stats/budget?${stringifiedParams}` : `/api/stats/budget`
+}
+
+/**
+ * @summary Cloudflare D1 daily row reads/writes and CPU budget telemetry
+ */
+export const getD1Budget = async (params?: GetD1BudgetParams, options?: RequestInit): Promise<D1BudgetResponse> => {
+
+  return customFetch<D1BudgetResponse>(getGetD1BudgetUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetD1BudgetQueryKey = (params?: GetD1BudgetParams,) => {
+    return [
+    `/api/stats/budget`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getGetD1BudgetQueryOptions = <TData = Awaited<ReturnType<typeof getD1Budget>>, TError = ErrorType<unknown>>(params?: GetD1BudgetParams, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getD1Budget>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetD1BudgetQueryKey(params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getD1Budget>>> = ({ signal }) => getD1Budget(params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getD1Budget>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type GetD1BudgetQueryResult = NonNullable<Awaited<ReturnType<typeof getD1Budget>>>
+export type GetD1BudgetQueryError = ErrorType<unknown>
+
+
+/**
+ * @summary Cloudflare D1 daily row reads/writes and CPU budget telemetry
+ */
+
+export function useGetD1Budget<TData = Awaited<ReturnType<typeof getD1Budget>>, TError = ErrorType<unknown>>(
+ params?: GetD1BudgetParams, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getD1Budget>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getGetD1BudgetQueryOptions(params,options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getGetFeedInteractionsUrl = (id: number,) => {
+
+
+
+
+  return `/api/feeds/${id}/interactions`
+}
+
+/**
+ * @summary Interaction telemetry from app.bsky.feed.sendInteractions
+ */
+export const getFeedInteractions = async (id: number, options?: RequestInit): Promise<FeedInteractionsSummary> => {
+
+  return customFetch<FeedInteractionsSummary>(getGetFeedInteractionsUrl(id),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetFeedInteractionsQueryKey = (id: number,) => {
+    return [
+    `/api/feeds/${id}/interactions`
+    ] as const;
+    }
+
+
+export const getGetFeedInteractionsQueryOptions = <TData = Awaited<ReturnType<typeof getFeedInteractions>>, TError = ErrorType<unknown>>(id: number, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getFeedInteractions>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetFeedInteractionsQueryKey(id);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getFeedInteractions>>> = ({ signal }) => getFeedInteractions(id, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: id !== null && id !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getFeedInteractions>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type GetFeedInteractionsQueryResult = NonNullable<Awaited<ReturnType<typeof getFeedInteractions>>>
+export type GetFeedInteractionsQueryError = ErrorType<unknown>
+
+
+/**
+ * @summary Interaction telemetry from app.bsky.feed.sendInteractions
+ */
+
+export function useGetFeedInteractions<TData = Awaited<ReturnType<typeof getFeedInteractions>>, TError = ErrorType<unknown>>(
+ id: number, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getFeedInteractions>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getGetFeedInteractionsQueryOptions(id,options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getSyncFeedListUrl = (id: number,) => {
+
+
+
+
+  return `/api/feeds/${id}/sync-list`
+}
+
+/**
+ * @summary Import members from a Bluesky List or Starter Pack into a feed's allowlist
+ */
+export const syncFeedList = async (id: number,
+    syncFeedListBody: SyncFeedListBody, options?: RequestInit): Promise<SyncFeedList200> => {
+
+  return customFetch<SyncFeedList200>(getSyncFeedListUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(syncFeedListBody)
+  }
+);}
+
+
+
+
+export const getSyncFeedListMutationOptions = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof syncFeedList>>, TError,{id: number;data: BodyType<SyncFeedListBody>}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof syncFeedList>>, TError,{id: number;data: BodyType<SyncFeedListBody>}, TContext> => {
+
+const mutationKey = ['syncFeedList'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof syncFeedList>>, {id: number;data: BodyType<SyncFeedListBody>}> = (props) => {
+          const {id,data} = props ?? {};
+
+          return  syncFeedList(id,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SyncFeedListMutationResult = NonNullable<Awaited<ReturnType<typeof syncFeedList>>>
+    export type SyncFeedListMutationBody = BodyType<SyncFeedListBody>
+    export type SyncFeedListMutationError = ErrorType<unknown>
+
+    /**
+ * @summary Import members from a Bluesky List or Starter Pack into a feed's allowlist
+ */
+export const useSyncFeedList = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof syncFeedList>>, TError,{id: number;data: BodyType<SyncFeedListBody>}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof syncFeedList>>,
+        TError,
+        {id: number;data: BodyType<SyncFeedListBody>},
+        TContext
+      > => {
+      return useMutation(getSyncFeedListMutationOptions(options));
+    }
+
+export const getGetAuthStatusUrl = () => {
+
+
+
+
+  return `/api/auth/status`
+}
+
+/**
+ * @summary Check whether ADMIN_API_KEY protection is enabled
+ */
+export const getAuthStatus = async ( options?: RequestInit): Promise<GetAuthStatus200> => {
+
+  return customFetch<GetAuthStatus200>(getGetAuthStatusUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetAuthStatusQueryKey = () => {
+    return [
+    `/api/auth/status`
+    ] as const;
+    }
+
+
+export const getGetAuthStatusQueryOptions = <TData = Awaited<ReturnType<typeof getAuthStatus>>, TError = ErrorType<unknown>>( options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getAuthStatus>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetAuthStatusQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getAuthStatus>>> = ({ signal }) => getAuthStatus({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getAuthStatus>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type GetAuthStatusQueryResult = NonNullable<Awaited<ReturnType<typeof getAuthStatus>>>
+export type GetAuthStatusQueryError = ErrorType<unknown>
+
+
+/**
+ * @summary Check whether ADMIN_API_KEY protection is enabled
+ */
+
+export function useGetAuthStatus<TData = Awaited<ReturnType<typeof getAuthStatus>>, TError = ErrorType<unknown>>(
+  options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getAuthStatus>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getGetAuthStatusQueryOptions(options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getGetMcpInfoUrl = () => {
+
+
+
+
+  return `/api/mcp/info`
+}
+
+/**
+ * @summary Remote MCP server metadata, tool catalog, and client config
+ */
+export const getMcpInfo = async ( options?: RequestInit): Promise<McpInfo> => {
+
+  return customFetch<McpInfo>(getGetMcpInfoUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetMcpInfoQueryKey = () => {
+    return [
+    `/api/mcp/info`
+    ] as const;
+    }
+
+
+export const getGetMcpInfoQueryOptions = <TData = Awaited<ReturnType<typeof getMcpInfo>>, TError = ErrorType<unknown>>( options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getMcpInfo>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetMcpInfoQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getMcpInfo>>> = ({ signal }) => getMcpInfo({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getMcpInfo>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type GetMcpInfoQueryResult = NonNullable<Awaited<ReturnType<typeof getMcpInfo>>>
+export type GetMcpInfoQueryError = ErrorType<unknown>
+
+
+/**
+ * @summary Remote MCP server metadata, tool catalog, and client config
+ */
+
+export function useGetMcpInfo<TData = Awaited<ReturnType<typeof getMcpInfo>>, TError = ErrorType<unknown>>(
+  options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getMcpInfo>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getGetMcpInfoQueryOptions(options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getListStarterPacksUrl = (params?: ListStarterPacksParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/bluesky/starter-packs?${stringifiedParams}` : `/api/bluesky/starter-packs`
+}
+
+/**
+ * @summary List Bluesky Starter Packs for an actor
+ */
+export const listStarterPacks = async (params?: ListStarterPacksParams, options?: RequestInit): Promise<ListStarterPacks200> => {
+
+  return customFetch<ListStarterPacks200>(getListStarterPacksUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getListStarterPacksQueryKey = (params?: ListStarterPacksParams,) => {
+    return [
+    `/api/bluesky/starter-packs`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getListStarterPacksQueryOptions = <TData = Awaited<ReturnType<typeof listStarterPacks>>, TError = ErrorType<unknown>>(params?: ListStarterPacksParams, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof listStarterPacks>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListStarterPacksQueryKey(params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listStarterPacks>>> = ({ signal }) => listStarterPacks(params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listStarterPacks>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type ListStarterPacksQueryResult = NonNullable<Awaited<ReturnType<typeof listStarterPacks>>>
+export type ListStarterPacksQueryError = ErrorType<unknown>
+
+
+/**
+ * @summary List Bluesky Starter Packs for an actor
+ */
+
+export function useListStarterPacks<TData = Awaited<ReturnType<typeof listStarterPacks>>, TError = ErrorType<unknown>>(
+ params?: ListStarterPacksParams, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof listStarterPacks>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getListStarterPacksQueryOptions(params,options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getCreateStarterPackUrl = () => {
+
+
+
+
+  return `/api/bluesky/starter-packs`
+}
+
+/**
+ * @summary Publish a new Bluesky Starter Pack backed by a curated list
+ */
+export const createStarterPack = async (createStarterPackBody: CreateStarterPackBody, options?: RequestInit): Promise<CreateStarterPack201> => {
+
+  return customFetch<CreateStarterPack201>(getCreateStarterPackUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(createStarterPackBody)
+  }
+);}
+
+
+
+
+export const getCreateStarterPackMutationOptions = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createStarterPack>>, TError,{data: BodyType<CreateStarterPackBody>}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof createStarterPack>>, TError,{data: BodyType<CreateStarterPackBody>}, TContext> => {
+
+const mutationKey = ['createStarterPack'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof createStarterPack>>, {data: BodyType<CreateStarterPackBody>}> = (props) => {
+          const {data} = props ?? {};
+
+          return  createStarterPack(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type CreateStarterPackMutationResult = NonNullable<Awaited<ReturnType<typeof createStarterPack>>>
+    export type CreateStarterPackMutationBody = BodyType<CreateStarterPackBody>
+    export type CreateStarterPackMutationError = ErrorType<unknown>
+
+    /**
+ * @summary Publish a new Bluesky Starter Pack backed by a curated list
+ */
+export const useCreateStarterPack = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createStarterPack>>, TError,{data: BodyType<CreateStarterPackBody>}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof createStarterPack>>,
+        TError,
+        {data: BodyType<CreateStarterPackBody>},
+        TContext
+      > => {
+      return useMutation(getCreateStarterPackMutationOptions(options));
+    }
+
+export const getPreviewStarterPackUrl = (params: PreviewStarterPackParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/bluesky/starter-pack-preview?${stringifiedParams}` : `/api/bluesky/starter-pack-preview`
+}
+
+/**
+ * @summary Preview members of a Bluesky Starter Pack or List URI
+ */
+export const previewStarterPack = async (params: PreviewStarterPackParams, options?: RequestInit): Promise<PreviewStarterPack200> => {
+
+  return customFetch<PreviewStarterPack200>(getPreviewStarterPackUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getPreviewStarterPackQueryKey = (params?: PreviewStarterPackParams,) => {
+    return [
+    `/api/bluesky/starter-pack-preview`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getPreviewStarterPackQueryOptions = <TData = Awaited<ReturnType<typeof previewStarterPack>>, TError = ErrorType<unknown>>(params: PreviewStarterPackParams, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof previewStarterPack>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getPreviewStarterPackQueryKey(params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof previewStarterPack>>> = ({ signal }) => previewStarterPack(params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof previewStarterPack>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type PreviewStarterPackQueryResult = NonNullable<Awaited<ReturnType<typeof previewStarterPack>>>
+export type PreviewStarterPackQueryError = ErrorType<unknown>
+
+
+/**
+ * @summary Preview members of a Bluesky Starter Pack or List URI
+ */
+
+export function usePreviewStarterPack<TData = Awaited<ReturnType<typeof previewStarterPack>>, TError = ErrorType<unknown>>(
+ params: PreviewStarterPackParams, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof previewStarterPack>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getPreviewStarterPackQueryOptions(params,options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
 

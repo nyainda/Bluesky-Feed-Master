@@ -1,30 +1,20 @@
 import { Switch, Route, Router as WouterRouter } from "wouter";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ThemeProvider } from "next-themes";
-import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { Toaster } from "@/components/ui/sonner";
 import Layout from "@/components/Layout";
+import ApiKeyGate from "@/components/ApiKeyGate";
 import Dashboard from "@/pages/Dashboard";
 import Feeds from "@/pages/Feeds";
 import FeedDetail from "@/pages/FeedDetail";
 import Posts from "@/pages/Posts";
 import Analytics from "@/pages/Analytics";
 import Audience from "@/pages/Audience";
-import SettingsPage from "@/pages/Settings";
 import Compose from "@/pages/Compose";
 import Notifications from "@/pages/Notifications";
 import Reach from "@/pages/Reach";
+import SettingsPage from "@/pages/Settings";
 import NotFound from "@/pages/not-found";
-
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      staleTime: 30_000,
-      refetchInterval: 60_000,
-      retry: 1,
-    },
-  },
-});
 
 function Router() {
   return (
@@ -46,19 +36,16 @@ function Router() {
   );
 }
 
-function App() {
+export default function App() {
   return (
-    <ThemeProvider attribute="class" defaultTheme="system" enableSystem disableTransitionOnChange={false}>
-      <QueryClientProvider client={queryClient}>
-        <TooltipProvider>
-          <WouterRouter base={import.meta.env.BASE_URL.replace(/\/$/, "")}>
-            <Router />
-          </WouterRouter>
-          <Toaster />
-        </TooltipProvider>
-      </QueryClientProvider>
+    <ThemeProvider attribute="class" defaultTheme="dark" enableSystem>
+      <TooltipProvider>
+        <WouterRouter base={import.meta.env.BASE_URL.replace(/\/$/, "")}>
+          <Router />
+        </WouterRouter>
+        <ApiKeyGate />
+        <Toaster richColors position="bottom-right" />
+      </TooltipProvider>
     </ThemeProvider>
   );
 }
-
-export default App;

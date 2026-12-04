@@ -1,53 +1,45 @@
 import { and, eq, lte, sql } from "drizzle-orm";
 import { authorsTable, authorScoresTable, createDb, indexedPostsTable } from "../db";
 import type { Env } from "../index";
-
 import { computeAuthorScore } from "./scoring-formula";
 
 const FORMULA_VERSION = "v1";
 const RECALC_COOLDOWN_MS = 2 * 60 * 1000;
 const MAX_RECALC_ATTEMPTS = 20;
 
-/**
- * Mark a single author as needing score recalculation.
- * Prefer batchMarkAuthorsDirty() when marking multiple authors in one pass
- * to avoid one D1 write per post.
- */
 export async function markAuthorDirty(env: Env, did: string): Promise<void> {
   await batchMarkAuthorsDirty(env, [did]);
 }
 
 /**
- * Mark multiple authors dirty in a single D1 batch — one statement per unique
- * DID, submitted together. Replaces N individual markAuthorDirty() calls that
- * previously fired one D1 write per indexed post.
+ * Mark multiple authors dirty in chunked D1 batches (max 50 statements per batch).
  */
 export async function batchMarkAuthorsDirty(env: Env, dids: string[]): Promise<void> {
   if (dids.length === 0) return;
   const uniqueDids = [...new Set(dids)];
   const nowIso = new Date().toISOString();
+  const CHUNK = 50;
 
-  await env.DB.batch(
-    uniqueDids.map(did =>
-      env.DB
-        .prepare(
+  for (let i = 0; i < uniqueDids.length; i += CHUNK) {
+    const chunk = uniqueDids.slice(i, i + CHUNK);
+    await env.DB.batch(
+      chunk.map((did) =>
+        env.DB.prepare(
           `INSERT INTO authors (did, needs_recalc, recalc_attempts, next_recalc_at, updated_at)
            VALUES (?, 1, 0, ?, ?)
            ON CONFLICT(did) DO UPDATE SET
              needs_recalc = 1,
              next_recalc_at = ?,
-             updated_at = ?`
-        )
-        .bind(did, nowIso, nowIso, nowIso, nowIso)
-    )
-  );
+             updated_at = ?`,
+        ).bind(did, nowIso, nowIso, nowIso, nowIso),
+      ),
+    );
+  }
 }
 
 /**
- * Recalculate scores for dirty authors.
- * batchSize reduced from 50 → 20 to stay within D1 free-tier write limits
- * (each author costs 2 writes: upsert author_scores + update authors).
- * 20 × 2 × 480 ticks/day = 19,200 writes/day.
+ * Recalculate scores for dirty authors using idx_indexed_posts_author (index lookup,
+ * no full-table scans) and batch the resulting author_scores + authors updates.
  */
 export async function runAuthorScoring(env: Env, batchSize = 20): Promise<void> {
   const db = createDb(env.DB);
@@ -64,75 +56,110 @@ export async function runAuthorScoring(env: Env, batchSize = 20): Promise<void> 
     return;
   }
 
-  const results = await Promise.allSettled(
-    dirtyAuthors.map(async ({ did, recalcAttempts }) => {
-      if (recalcAttempts >= MAX_RECALC_ATTEMPTS) {
-        await db
-          .update(authorsTable)
-          .set({ needsRecalc: false, updatedAt: nowIso })
-          .where(eq(authorsTable.did, did));
-        console.error("[author-scoring] Max retry attempts reached", { did, recalcAttempts });
-        return;
+  const activeDids: string[] = [];
+  const exhaustedDids: string[] = [];
+
+  for (const row of dirtyAuthors) {
+    if (row.recalcAttempts >= MAX_RECALC_ATTEMPTS) exhaustedDids.push(row.did);
+    else activeDids.push(row.did);
+  }
+
+  const writeStmts: D1PreparedStatement[] = [];
+
+  for (const did of exhaustedDids) {
+    writeStmts.push(
+      env.DB.prepare("UPDATE authors SET needs_recalc = 0, updated_at = ? WHERE did = ?").bind(
+        nowIso,
+        did,
+      ),
+    );
+  }
+
+  // Fetch aggregated author metrics in ONE single grouped SQL query instead of N round trips!
+  if (activeDids.length > 0) {
+    const placeholders = activeDids.map(() => "?").join(",");
+    try {
+      const aggRes = await env.DB.prepare(
+        `SELECT
+           author AS did,
+           COUNT(*) AS post_count,
+           COALESCE(SUM(likes), 0) AS total_likes,
+           COALESCE(SUM(reposts), 0) AS total_reposts,
+           COALESCE(SUM(replies), 0) AS total_replies
+         FROM indexed_posts
+         WHERE author IN (${placeholders})
+         GROUP BY author`,
+      )
+        .bind(...activeDids)
+        .all<{
+          did: string;
+          post_count: number;
+          total_likes: number;
+          total_reposts: number;
+          total_replies: number;
+        }>();
+
+      const aggMap = new Map((aggRes.results ?? []).map((r) => [r.did, r]));
+
+      for (const did of activeDids) {
+        const agg = aggMap.get(did);
+        const postCount = Number(agg?.post_count ?? 0);
+        const totalLikes = Number(agg?.total_likes ?? 0);
+        const totalReposts = Number(agg?.total_reposts ?? 0);
+        const totalReplies = Number(agg?.total_replies ?? 0);
+        const score = Math.round(
+          computeAuthorScore({ postCount, totalLikes, totalReposts, totalReplies }),
+        );
+
+        writeStmts.push(
+          env.DB.prepare(
+            `INSERT INTO author_scores (did, score, post_count, total_likes, total_reposts, total_replies, formula_version, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(did) DO UPDATE SET
+               score = excluded.score,
+               post_count = excluded.post_count,
+               total_likes = excluded.total_likes,
+               total_reposts = excluded.total_reposts,
+               total_replies = excluded.total_replies,
+               formula_version = excluded.formula_version,
+               updated_at = excluded.updated_at`,
+          ).bind(
+            did,
+            score,
+            postCount,
+            totalLikes,
+            totalReposts,
+            totalReplies,
+            FORMULA_VERSION,
+            nowIso,
+          ),
+        );
+
+        writeStmts.push(
+          env.DB.prepare(
+            `UPDATE authors SET needs_recalc = 0, recalc_attempts = 0, last_scored_at = ?, updated_at = ? WHERE did = ?`,
+          ).bind(nowIso, nowIso, did),
+        );
       }
-
-      const [aggregate] = await db
-        .select({
-          postCount: sql<number>`cast(count(*) as integer)`,
-          totalLikes: sql<number>`cast(coalesce(sum(${indexedPostsTable.likes}),0) as integer)`,
-          totalReposts: sql<number>`cast(coalesce(sum(${indexedPostsTable.reposts}),0) as integer)`,
-          totalReplies: sql<number>`cast(coalesce(sum(${indexedPostsTable.replies}),0) as integer)`,
-        })
-        .from(indexedPostsTable)
-        .where(eq(indexedPostsTable.author, did));
-
-      const postCount = Number(aggregate?.postCount ?? 0);
-      const totalLikes = Number(aggregate?.totalLikes ?? 0);
-      const totalReposts = Number(aggregate?.totalReposts ?? 0);
-      const totalReplies = Number(aggregate?.totalReplies ?? 0);
-      const score = Math.round(computeAuthorScore({ postCount, totalLikes, totalReposts, totalReplies }));
-
-      await db
-        .insert(authorScoresTable)
-        .values({
-          did,
-          score,
-          postCount,
-          totalLikes,
-          totalReposts,
-          totalReplies,
-          formulaVersion: FORMULA_VERSION,
-          updatedAt: nowIso,
-        })
-        .onConflictDoUpdate({
-          target: authorScoresTable.did,
-          set: { score, postCount, totalLikes, totalReposts, totalReplies, formulaVersion: FORMULA_VERSION, updatedAt: nowIso },
-        });
-
-      await db
-        .update(authorsTable)
-        .set({ needsRecalc: false, recalcAttempts: 0, lastScoredAt: nowIso, updatedAt: nowIso })
-        .where(eq(authorsTable.did, did));
-
-      console.log("[author-scoring] author_score_updated", { did, score, postCount });
-    }),
-  );
-
-  for (let i = 0; i < results.length; i++) {
-    const result = results[i];
-    if (result.status === "rejected") {
-      const did = dirtyAuthors[i]?.did;
-      if (!did) continue;
+    } catch (err) {
       const nextAttemptAt = new Date(Date.now() + RECALC_COOLDOWN_MS).toISOString();
-      await db
-        .update(authorsTable)
-        .set({
-          recalcAttempts: sql`${authorsTable.recalcAttempts} + 1`,
-          nextRecalcAt: nextAttemptAt,
-          updatedAt: nowIso,
-        })
-        .where(eq(authorsTable.did, did));
-
-      console.error("[author-scoring] Failed for author", did, result.reason);
+      for (const did of activeDids) {
+        writeStmts.push(
+          env.DB.prepare(
+            `UPDATE authors SET recalc_attempts = recalc_attempts + 1, next_recalc_at = ?, updated_at = ? WHERE did = ?`,
+          ).bind(nextAttemptAt, nowIso, did),
+        );
+      }
+      console.error("[author-scoring] Grouped query failed:", err);
     }
   }
+
+  if (writeStmts.length > 0) {
+    const CHUNK = 50;
+    for (let i = 0; i < writeStmts.length; i += CHUNK) {
+      await env.DB.batch(writeStmts.slice(i, i + CHUNK));
+    }
+  }
+
+  console.log(`[author-scoring] Updated ${activeDids.length} authors in 1 grouped read + batch`);
 }

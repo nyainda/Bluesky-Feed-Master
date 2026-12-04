@@ -246,13 +246,10 @@ export async function runScheduledUnfollow(env: Env, batchOverride?: number): Pr
     `[scheduled-unfollow] ${pendingRow.cnt} pending — processing up to ${BATCH_PER_CRON}`,
   );
 
-  const { AtpAgent } = await import("@atproto/api");
-  const agent = new AtpAgent({ service: "https://bsky.social" });
+  const { getAuthenticatedAgent } = await import("./bsky-session");
+  let agent;
   try {
-    await agent.login({
-      identifier: env.BLUESKY_HANDLE,
-      password: env.BLUESKY_APP_PASSWORD,
-    });
+    agent = await getAuthenticatedAgent(env);
   } catch (err) {
     console.error("[scheduled-unfollow] Login failed:", err);
     return { drained: false };

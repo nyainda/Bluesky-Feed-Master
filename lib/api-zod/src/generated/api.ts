@@ -13,7 +13,9 @@ import * as zod from 'zod';
  * @summary Health check
  */
 export const HealthCheckResponse = zod.object({
-  "status": zod.string()
+  "status": zod.string(),
+  "runtime": zod.string().optional(),
+  "version": zod.string().optional()
 })
 
 
@@ -25,9 +27,27 @@ export const ListFeedsResponseItem = zod.object({
   "recordName": zod.string(),
   "displayName": zod.string(),
   "description": zod.string().nullish(),
+  "avatarUrl": zod.string().nullish(),
   "isActive": zod.boolean(),
+  "rankingMode": zod.string().optional(),
+  "filterConfig": zod.object({
+  "matchMode": zod.enum(['any', 'all']).optional(),
+  "excludeKeywords": zod.array(zod.string()).optional(),
+  "langs": zod.array(zod.string()).optional(),
+  "mediaOnly": zod.enum(['all', 'images', 'video', 'links', 'alt_text']).optional(),
+  "excludeReplies": zod.boolean().optional(),
+  "minChars": zod.number().optional(),
+  "minLikes": zod.number().optional(),
+  "minAuthorScore": zod.number().optional(),
+  "allowedAuthors": zod.array(zod.string()).optional(),
+  "blockedAuthors": zod.array(zod.string()).optional(),
+  "sourceLists": zod.array(zod.string()).optional()
+}).optional(),
   "publishedAt": zod.string().nullish(),
   "postCount": zod.number(),
+  "postsLast1h": zod.number().optional(),
+  "postsLast24h": zod.number().optional(),
+  "lastIndexedAt": zod.string().nullish(),
   "createdAt": zod.string(),
   "updatedAt": zod.string()
 })
@@ -40,7 +60,21 @@ export const ListFeedsResponse = zod.array(ListFeedsResponseItem)
 export const CreateFeedBody = zod.object({
   "recordName": zod.string(),
   "displayName": zod.string(),
-  "description": zod.string().nullish()
+  "description": zod.string().nullish(),
+  "rankingMode": zod.string().nullish(),
+  "filterConfig": zod.object({
+  "matchMode": zod.enum(['any', 'all']).optional(),
+  "excludeKeywords": zod.array(zod.string()).optional(),
+  "langs": zod.array(zod.string()).optional(),
+  "mediaOnly": zod.enum(['all', 'images', 'video', 'links', 'alt_text']).optional(),
+  "excludeReplies": zod.boolean().optional(),
+  "minChars": zod.number().optional(),
+  "minLikes": zod.number().optional(),
+  "minAuthorScore": zod.number().optional(),
+  "allowedAuthors": zod.array(zod.string()).optional(),
+  "blockedAuthors": zod.array(zod.string()).optional(),
+  "sourceLists": zod.array(zod.string()).optional()
+}).optional()
 })
 
 export const CreateFeedResponse = zod.object({
@@ -48,9 +82,27 @@ export const CreateFeedResponse = zod.object({
   "recordName": zod.string(),
   "displayName": zod.string(),
   "description": zod.string().nullish(),
+  "avatarUrl": zod.string().nullish(),
   "isActive": zod.boolean(),
+  "rankingMode": zod.string().optional(),
+  "filterConfig": zod.object({
+  "matchMode": zod.enum(['any', 'all']).optional(),
+  "excludeKeywords": zod.array(zod.string()).optional(),
+  "langs": zod.array(zod.string()).optional(),
+  "mediaOnly": zod.enum(['all', 'images', 'video', 'links', 'alt_text']).optional(),
+  "excludeReplies": zod.boolean().optional(),
+  "minChars": zod.number().optional(),
+  "minLikes": zod.number().optional(),
+  "minAuthorScore": zod.number().optional(),
+  "allowedAuthors": zod.array(zod.string()).optional(),
+  "blockedAuthors": zod.array(zod.string()).optional(),
+  "sourceLists": zod.array(zod.string()).optional()
+}).optional(),
   "publishedAt": zod.string().nullish(),
   "postCount": zod.number(),
+  "postsLast1h": zod.number().optional(),
+  "postsLast24h": zod.number().optional(),
+  "lastIndexedAt": zod.string().nullish(),
   "createdAt": zod.string(),
   "updatedAt": zod.string()
 })
@@ -68,9 +120,27 @@ export const GetFeedResponse = zod.object({
   "recordName": zod.string(),
   "displayName": zod.string(),
   "description": zod.string().nullish(),
+  "avatarUrl": zod.string().nullish(),
   "isActive": zod.boolean(),
+  "rankingMode": zod.string().optional(),
+  "filterConfig": zod.object({
+  "matchMode": zod.enum(['any', 'all']).optional(),
+  "excludeKeywords": zod.array(zod.string()).optional(),
+  "langs": zod.array(zod.string()).optional(),
+  "mediaOnly": zod.enum(['all', 'images', 'video', 'links', 'alt_text']).optional(),
+  "excludeReplies": zod.boolean().optional(),
+  "minChars": zod.number().optional(),
+  "minLikes": zod.number().optional(),
+  "minAuthorScore": zod.number().optional(),
+  "allowedAuthors": zod.array(zod.string()).optional(),
+  "blockedAuthors": zod.array(zod.string()).optional(),
+  "sourceLists": zod.array(zod.string()).optional()
+}).optional(),
   "publishedAt": zod.string().nullish(),
   "postCount": zod.number(),
+  "postsLast1h": zod.number().optional(),
+  "postsLast24h": zod.number().optional(),
+  "lastIndexedAt": zod.string().nullish(),
   "createdAt": zod.string(),
   "updatedAt": zod.string()
 })
@@ -86,7 +156,22 @@ export const UpdateFeedParams = zod.object({
 export const UpdateFeedBody = zod.object({
   "displayName": zod.string().nullish(),
   "description": zod.string().nullish(),
-  "isActive": zod.boolean().nullish()
+  "isActive": zod.boolean().nullish(),
+  "avatarUrl": zod.string().nullish(),
+  "rankingMode": zod.string().nullish(),
+  "filterConfig": zod.object({
+  "matchMode": zod.enum(['any', 'all']).optional(),
+  "excludeKeywords": zod.array(zod.string()).optional(),
+  "langs": zod.array(zod.string()).optional(),
+  "mediaOnly": zod.enum(['all', 'images', 'video', 'links', 'alt_text']).optional(),
+  "excludeReplies": zod.boolean().optional(),
+  "minChars": zod.number().optional(),
+  "minLikes": zod.number().optional(),
+  "minAuthorScore": zod.number().optional(),
+  "allowedAuthors": zod.array(zod.string()).optional(),
+  "blockedAuthors": zod.array(zod.string()).optional(),
+  "sourceLists": zod.array(zod.string()).optional()
+}).optional()
 })
 
 export const UpdateFeedResponse = zod.object({
@@ -94,9 +179,27 @@ export const UpdateFeedResponse = zod.object({
   "recordName": zod.string(),
   "displayName": zod.string(),
   "description": zod.string().nullish(),
+  "avatarUrl": zod.string().nullish(),
   "isActive": zod.boolean(),
+  "rankingMode": zod.string().optional(),
+  "filterConfig": zod.object({
+  "matchMode": zod.enum(['any', 'all']).optional(),
+  "excludeKeywords": zod.array(zod.string()).optional(),
+  "langs": zod.array(zod.string()).optional(),
+  "mediaOnly": zod.enum(['all', 'images', 'video', 'links', 'alt_text']).optional(),
+  "excludeReplies": zod.boolean().optional(),
+  "minChars": zod.number().optional(),
+  "minLikes": zod.number().optional(),
+  "minAuthorScore": zod.number().optional(),
+  "allowedAuthors": zod.array(zod.string()).optional(),
+  "blockedAuthors": zod.array(zod.string()).optional(),
+  "sourceLists": zod.array(zod.string()).optional()
+}).optional(),
   "publishedAt": zod.string().nullish(),
   "postCount": zod.number(),
+  "postsLast1h": zod.number().optional(),
+  "postsLast24h": zod.number().optional(),
+  "lastIndexedAt": zod.string().nullish(),
   "createdAt": zod.string(),
   "updatedAt": zod.string()
 })
@@ -138,6 +241,7 @@ export const GetFeedKeywordsResponseItem = zod.object({
   "id": zod.number(),
   "feedId": zod.number(),
   "keyword": zod.string(),
+  "kind": zod.string().optional(),
   "createdAt": zod.string()
 })
 export const GetFeedKeywordsResponse = zod.array(GetFeedKeywordsResponseItem)
@@ -151,13 +255,15 @@ export const AddFeedKeywordParams = zod.object({
 })
 
 export const AddFeedKeywordBody = zod.object({
-  "keyword": zod.string()
+  "keyword": zod.string(),
+  "kind": zod.enum(['include', 'exclude']).optional()
 })
 
 export const AddFeedKeywordResponse = zod.object({
   "id": zod.number(),
   "feedId": zod.number(),
   "keyword": zod.string(),
+  "kind": zod.string().optional(),
   "createdAt": zod.string()
 })
 
@@ -186,7 +292,8 @@ export const getFeedPostsQueryModeDefault = `recent`;
 export const GetFeedPostsQueryParams = zod.object({
   "limit": zod.coerce.number().default(getFeedPostsQueryLimitDefault),
   "cursor": zod.coerce.string().nullish(),
-  "mode": zod.enum(['recent', 'ranked']).default(getFeedPostsQueryModeDefault)
+  "mode": zod.enum(['recent', 'ranked']).default(getFeedPostsQueryModeDefault),
+  "search": zod.coerce.string().optional()
 })
 
 export const GetFeedPostsResponse = zod.object({
@@ -202,6 +309,10 @@ export const GetFeedPostsResponse = zod.object({
   "reposts": zod.number(),
   "replies": zod.number(),
   "quotes": zod.number(),
+  "langs": zod.string().optional(),
+  "hasMedia": zod.number().optional(),
+  "hasAltText": zod.number().optional(),
+  "isReply": zod.number().optional(),
   "engagementSyncedAt": zod.string().nullish()
 }).and(zod.object({
   "rank": zod.number().nullish(),
@@ -239,6 +350,10 @@ export const ListPostsResponse = zod.object({
   "reposts": zod.number(),
   "replies": zod.number(),
   "quotes": zod.number(),
+  "langs": zod.string().optional(),
+  "hasMedia": zod.number().optional(),
+  "hasAltText": zod.number().optional(),
+  "isReply": zod.number().optional(),
   "engagementSyncedAt": zod.string().nullish()
 }).and(zod.object({
   "rank": zod.number().nullish(),
@@ -510,7 +625,8 @@ export const GetFollowingResponse = zod.object({
 /**
  * @summary Get people you follow who do not follow you back
  */
-export const GetNotFollowingBackResponseItem = zod.object({
+export const GetNotFollowingBackResponse = zod.object({
+  "users": zod.array(zod.object({
   "did": zod.string(),
   "handle": zod.string(),
   "displayName": zod.string().nullish(),
@@ -520,8 +636,10 @@ export const GetNotFollowingBackResponseItem = zod.object({
   "followsCount": zod.number(),
   "followedAt": zod.string().nullish(),
   "followUri": zod.string().nullish()
+})),
+  "cursor": zod.string().nullish(),
+  "total": zod.number()
 })
-export const GetNotFollowingBackResponse = zod.array(GetNotFollowingBackResponseItem)
 
 
 /**
@@ -535,7 +653,10 @@ export const BulkFollowBody = zod.object({
 export const BulkFollowResponse = zod.object({
   "succeeded": zod.number(),
   "failed": zod.number(),
-  "errors": zod.array(zod.string())
+  "enqueued": zod.number().optional(),
+  "skipped": zod.number().optional(),
+  "message": zod.string().optional(),
+  "errors": zod.array(zod.string()).optional()
 })
 
 
@@ -550,7 +671,10 @@ export const BulkUnfollowBody = zod.object({
 export const BulkUnfollowResponse = zod.object({
   "succeeded": zod.number(),
   "failed": zod.number(),
-  "errors": zod.array(zod.string())
+  "enqueued": zod.number().optional(),
+  "skipped": zod.number().optional(),
+  "message": zod.string().optional(),
+  "errors": zod.array(zod.string()).optional()
 })
 
 
@@ -566,7 +690,10 @@ export const UnfollowNonFollowersBody = zod.object({
 export const UnfollowNonFollowersResponse = zod.object({
   "succeeded": zod.number(),
   "failed": zod.number(),
-  "errors": zod.array(zod.string())
+  "enqueued": zod.number().optional(),
+  "skipped": zod.number().optional(),
+  "message": zod.string().optional(),
+  "errors": zod.array(zod.string()).optional()
 })
 
 
@@ -611,12 +738,24 @@ export const GetMyPostsResponse = zod.object({
 export const ComposePostBody = zod.object({
   "text": zod.string(),
   "threadParts": zod.array(zod.string()).optional(),
-  "isThread": zod.boolean().optional()
+  "threadPosts": zod.array(zod.string()).optional(),
+  "isThread": zod.boolean().optional(),
+  "langs": zod.array(zod.string()).optional(),
+  "quote": zod.object({
+  "uri": zod.string().optional(),
+  "cid": zod.string().optional()
+}).optional(),
+  "images": zod.array(zod.object({
+  "dataBase64": zod.string().optional(),
+  "mimeType": zod.string().optional(),
+  "alt": zod.string().optional()
+})).optional()
 })
 
 export const ComposePostResponse = zod.object({
-  "uri": zod.string(),
-  "cid": zod.string(),
+  "success": zod.boolean().optional(),
+  "uri": zod.string().nullable(),
+  "cid": zod.string().nullable(),
   "uris": zod.array(zod.string())
 })
 
@@ -737,6 +876,189 @@ export const SnapshotFollowersResponse = zod.object({
   "followsCount": zod.number(),
   "postsCount": zod.number(),
   "recordedAt": zod.string()
+})
+
+
+/**
+ * @summary Consolidated live pulse (unread notifications, cron health, D1 budget)
+ */
+export const GetStatsPulseResponse = zod.object({
+  "ok": zod.boolean().optional(),
+  "unreadCount": zod.number().optional(),
+  "cron": zod.object({
+  "active": zod.boolean().optional(),
+  "isHealthy": zod.boolean().optional(),
+  "lastCronTick": zod.string().nullish(),
+  "lastSlot": zod.string().nullish(),
+  "jetstreamLastRun": zod.string().nullish(),
+  "jetstreamLastIndexed": zod.number().optional(),
+  "jetstreamLastEvents": zod.number().optional(),
+  "lagSeconds": zod.number().nullish()
+}).optional(),
+  "budget": zod.object({
+  "day": zod.string().optional(),
+  "rowsRead": zod.number().optional(),
+  "rowsWritten": zod.number().optional(),
+  "queries": zod.number().optional(),
+  "readPct": zod.number().optional(),
+  "writePct": zod.number().optional()
+}).optional(),
+  "limits": zod.object({
+  "rowsReadPerDay": zod.number().optional(),
+  "rowsWrittenPerDay": zod.number().optional(),
+  "cronCpuMs": zod.number().optional()
+}).optional()
+})
+
+
+/**
+ * @summary Cloudflare D1 daily row reads/writes and CPU budget telemetry
+ */
+export const getD1BudgetQueryDaysDefault = 14;
+
+export const GetD1BudgetQueryParams = zod.object({
+  "days": zod.coerce.number().default(getD1BudgetQueryDaysDefault)
+})
+
+export const GetD1BudgetResponse = zod.object({
+  "limits": zod.object({
+  "rowsReadPerDay": zod.number().optional(),
+  "rowsWrittenPerDay": zod.number().optional(),
+  "cronCpuMs": zod.number().optional()
+}).optional(),
+  "today": zod.object({
+  "day": zod.string().optional(),
+  "rowsRead": zod.number().optional(),
+  "rowsWritten": zod.number().optional(),
+  "queries": zod.number().optional(),
+  "readPct": zod.number().optional(),
+  "writePct": zod.number().optional()
+}).optional(),
+  "history": zod.array(zod.object({
+  "day": zod.string().optional(),
+  "rowsRead": zod.number().optional(),
+  "rowsWritten": zod.number().optional(),
+  "queries": zod.number().optional()
+})).optional()
+})
+
+
+/**
+ * @summary Interaction telemetry from app.bsky.feed.sendInteractions
+ */
+export const GetFeedInteractionsParams = zod.object({
+  "id": zod.coerce.number()
+})
+
+export const GetFeedInteractionsResponse = zod.object({
+  "feedId": zod.number().optional(),
+  "feedUri": zod.string().optional(),
+  "summary": zod.record(zod.string(), zod.number()).optional(),
+  "recent": zod.array(zod.object({
+
+}).passthrough()).optional()
+})
+
+
+/**
+ * @summary Import members from a Bluesky List or Starter Pack into a feed's allowlist
+ */
+export const SyncFeedListParams = zod.object({
+  "id": zod.coerce.number()
+})
+
+export const SyncFeedListBody = zod.object({
+  "listUri": zod.string(),
+  "mode": zod.enum(['replace', 'merge']).optional()
+})
+
+export const SyncFeedListResponse = zod.object({
+  "ok": zod.boolean().optional(),
+  "addedCount": zod.number().optional(),
+  "totalAllowedAuthors": zod.number().optional()
+})
+
+
+/**
+ * @summary Check whether ADMIN_API_KEY protection is enabled
+ */
+export const GetAuthStatusResponse = zod.object({
+  "authRequired": zod.boolean()
+})
+
+
+/**
+ * @summary Remote MCP server metadata, tool catalog, and client config
+ */
+export const GetMcpInfoResponse = zod.object({
+  "name": zod.string().optional(),
+  "version": zod.string().optional(),
+  "protocolVersion": zod.string().optional(),
+  "transport": zod.string().optional(),
+  "endpoint": zod.string().optional(),
+  "requiresApiKey": zod.boolean().optional(),
+  "tools": zod.array(zod.object({
+  "name": zod.string().optional(),
+  "description": zod.string().optional(),
+  "inputSchema": zod.object({
+
+}).passthrough().optional()
+})).optional(),
+  "clientConfigExample": zod.object({
+
+}).passthrough().optional()
+})
+
+
+/**
+ * @summary List Bluesky Starter Packs for an actor
+ */
+export const ListStarterPacksQueryParams = zod.object({
+  "actor": zod.coerce.string().optional()
+})
+
+export const ListStarterPacksResponse = zod.object({
+  "starterPacks": zod.array(zod.object({
+
+}).passthrough()).optional(),
+  "cursor": zod.string().nullish()
+})
+
+
+/**
+ * @summary Publish a new Bluesky Starter Pack backed by a curated list
+ */
+export const CreateStarterPackBody = zod.object({
+  "name": zod.string(),
+  "description": zod.string().optional(),
+  "memberDids": zod.array(zod.string()),
+  "feedUris": zod.array(zod.string()).optional()
+})
+
+export const CreateStarterPackResponse = zod.object({
+  "ok": zod.boolean().optional(),
+  "uri": zod.string().optional(),
+  "listUri": zod.string().optional(),
+  "memberCount": zod.number().optional()
+})
+
+
+/**
+ * @summary Preview members of a Bluesky Starter Pack or List URI
+ */
+export const PreviewStarterPackQueryParams = zod.object({
+  "uri": zod.coerce.string()
+})
+
+export const PreviewStarterPackResponse = zod.object({
+  "uri": zod.string().optional(),
+  "listUri": zod.string().optional(),
+  "name": zod.string().optional(),
+  "description": zod.string().nullish(),
+  "memberCount": zod.number().optional(),
+  "members": zod.array(zod.object({
+
+}).passthrough()).optional()
 })
 
 

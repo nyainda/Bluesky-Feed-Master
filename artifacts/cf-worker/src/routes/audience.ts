@@ -6,18 +6,9 @@ import {
   clearScheduledUnfollowQueue,
 } from "../lib/scheduled-unfollow";
 import { getAutoFollowSettings } from "../lib/auto-follow";
+import { getAuthenticatedAgent, getPublicAgent } from "../lib/bsky-session";
 
 const route = new Hono<{ Bindings: Env }>();
-
-async function getAuthenticatedAgent(env: Env) {
-  const { AtpAgent } = await import("@atproto/api");
-  const agent = new AtpAgent({ service: "https://bsky.social" });
-  await agent.login({
-    identifier: env.BLUESKY_HANDLE,
-    password: env.BLUESKY_APP_PASSWORD,
-  });
-  return agent;
-}
 
 // Bluesky getFollowers/getFollows return ProfileView which has NO followersCount/followsCount.
 // Those fields only exist on ProfileViewDetailed, returned by getProfiles. Batch-fetch to enrich.
@@ -871,6 +862,29 @@ route.post("/auto-follow/queue-clear", async (c) => {
   }
 });
 
+// Legacy /bluesky/auto-follow aliases for older UI & API clients
+route.get("/bluesky/auto-follow/queue-status", async (c) => {
+  try {
+    const { getFollowQueueStatus } = await import("../lib/scheduled-follow");
+    const status = await getFollowQueueStatus(c.env);
+    return c.json({ ok: true, ...status });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return c.json({ ok: false, error: message, pending: 0, done: 0, failed: 0, total: 0, estimatedMinutesLeft: 0 }, 500);
+  }
+});
+
+route.post("/bluesky/auto-follow/queue-clear", async (c) => {
+  try {
+    const { clearFollowQueue } = await import("../lib/scheduled-follow");
+    await clearFollowQueue(c.env);
+    return c.json({ ok: true });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return c.json({ ok: false, error: message }, 500);
+  }
+});
+
 route.get("/bluesky/search-actors", async (c) => {
   const q = (c.req.query("q") ?? "").trim();
   if (!q) return c.json({ users: [], cursor: null });
@@ -878,8 +892,7 @@ route.get("/bluesky/search-actors", async (c) => {
   const cursor = c.req.query("cursor");
 
   try {
-    const { AtpAgent } = await import("@atproto/api");
-    const agent = new AtpAgent({ service: "https://public.api.bsky.app" });
+    const agent = getPublicAgent();
     const result = await agent.searchActors({ q, limit, cursor });
     return c.json({
       users: result.data.actors.map((a) => ({
@@ -898,6 +911,196 @@ route.get("/bluesky/search-actors", async (c) => {
   } catch (err) {
     console.error("[search-actors]", err);
     return c.json({ error: "Search failed" }, 500);
+  }
+});
+
+// ─── Starter Packs & Lists (ATProto V2 Discovery + Publishing) ───────────────
+route.get("/bluesky/starter-packs", async (c) => {
+  const actor = (c.req.query("actor") ?? c.env.BLUESKY_HANDLE ?? "").trim().replace(/^@/, "");
+  if (!actor) return c.json({ starterPacks: [], cursor: null });
+  const limit = Math.min(parseInt(c.req.query("limit") || "25", 10) || 25, 50);
+  const cursor = c.req.query("cursor") || undefined;
+
+  try {
+    const agent = getPublicAgent();
+    const res = await agent.app.bsky.graph.getActorStarterPacks({ actor, limit, cursor });
+    const starterPacks = res.data.starterPacks.map((sp) => {
+      const rec = sp.record as { name?: string; description?: string; list?: string; createdAt?: string } | undefined;
+      return {
+        uri: sp.uri,
+        cid: sp.cid,
+        name: rec?.name ?? sp.uri.split("/").pop() ?? "Starter Pack",
+        description: rec?.description ?? null,
+        listUri: rec?.list ?? null,
+        creator: {
+          did: sp.creator.did,
+          handle: sp.creator.handle,
+          displayName: sp.creator.displayName ?? null,
+          avatar: sp.creator.avatar ?? null,
+        },
+        listItemCount: sp.listItemCount ?? 0,
+        joinedWeekCount: sp.joinedWeekCount ?? 0,
+        joinedAllTimeCount: sp.joinedAllTimeCount ?? 0,
+        indexedAt: sp.indexedAt,
+      };
+    });
+    return c.json({ starterPacks, cursor: res.data.cursor ?? null });
+  } catch (err) {
+    console.error("[starter-packs]", err);
+    return c.json({ error: "Failed to fetch starter packs", message: err instanceof Error ? err.message : String(err) }, 500);
+  }
+});
+
+route.get("/bluesky/starter-pack-preview", async (c) => {
+  const uri = (c.req.query("uri") ?? "").trim();
+  if (!uri.startsWith("at://")) {
+    return c.json({ error: "Valid at:// starter pack or list URI is required" }, 400);
+  }
+
+  try {
+    const agent = getPublicAgent();
+    let listUri = uri;
+    let packName = "Bluesky List";
+    let packDescription: string | null = null;
+
+    if (uri.includes("/app.bsky.graph.starterpack/")) {
+      const spRes = await agent.app.bsky.graph.getStarterPack({ starterPack: uri });
+      const sp = spRes.data.starterPack;
+      const rec = sp.record as { name?: string; description?: string } | undefined;
+      packName = rec?.name ?? packName;
+      packDescription = rec?.description ?? null;
+      if (sp.list?.uri) {
+        listUri = sp.list.uri;
+      }
+    }
+
+    const members: Array<{
+      did: string;
+      handle: string;
+      displayName: string | null;
+      avatar: string | null;
+      description: string | null;
+    }> = [];
+    let cursor: string | undefined;
+
+    for (let page = 0; page < 3; page++) {
+      const listRes = await agent.app.bsky.graph.getList({ list: listUri, limit: 100, cursor });
+      if (page === 0) {
+        packName = packName === "Bluesky List" ? listRes.data.list.name : packName;
+        packDescription = packDescription ?? listRes.data.list.description ?? null;
+      }
+      for (const item of listRes.data.items) {
+        members.push({
+          did: item.subject.did,
+          handle: item.subject.handle,
+          displayName: item.subject.displayName ?? null,
+          avatar: item.subject.avatar ?? null,
+          description: item.subject.description ?? null,
+        });
+      }
+      if (!listRes.data.cursor) break;
+      cursor = listRes.data.cursor;
+    }
+
+    return c.json({
+      uri,
+      listUri,
+      name: packName,
+      description: packDescription,
+      memberCount: members.length,
+      members,
+    });
+  } catch (err) {
+    console.error("[starter-pack-preview]", err);
+    return c.json({ error: "Failed to preview starter pack", message: err instanceof Error ? err.message : String(err) }, 500);
+  }
+});
+
+route.post("/bluesky/starter-packs", async (c) => {
+  if (!c.env.BLUESKY_HANDLE || !c.env.BLUESKY_APP_PASSWORD) {
+    return c.json({ error: "BLUESKY_HANDLE and BLUESKY_APP_PASSWORD required" }, 400);
+  }
+
+  let body: { name?: string; description?: string; memberDids?: string[]; feedUris?: string[] } = {};
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ error: "Invalid JSON body" }, 400);
+  }
+
+  const name = body.name?.trim();
+  const memberDids = Array.isArray(body.memberDids)
+    ? [...new Set(body.memberDids.map((d) => d.trim()).filter((d) => d.startsWith("did:")))].slice(0, 50)
+    : [];
+
+  if (!name) return c.json({ error: "name is required" }, 400);
+  if (memberDids.length === 0) return c.json({ error: "At least one valid member DID is required" }, 400);
+
+  try {
+    const agent = await getAuthenticatedAgent(c.env);
+    const repoDid = agent.session?.did ?? c.env.FEEDGEN_PUBLISHER_DID;
+    const nowIso = new Date().toISOString();
+
+    const listRes = await agent.com.atproto.repo.createRecord({
+      repo: repoDid,
+      collection: "app.bsky.graph.list",
+      record: {
+        $type: "app.bsky.graph.list",
+        purpose: "app.bsky.graph.defs#referencelist",
+        name,
+        description: body.description?.trim() || undefined,
+        createdAt: nowIso,
+      },
+    });
+
+    // Add members in batches of 25 via applyWrites
+    for (let i = 0; i < memberDids.length; i += 25) {
+      const chunk = memberDids.slice(i, i + 25);
+      await agent.com.atproto.repo.applyWrites({
+        repo: repoDid,
+        writes: chunk.map((did) => ({
+          $type: "com.atproto.repo.applyWrites#create",
+          collection: "app.bsky.graph.listitem",
+          value: {
+            $type: "app.bsky.graph.listitem",
+            subject: did,
+            list: listRes.data.uri,
+            createdAt: nowIso,
+          },
+        })),
+      });
+    }
+
+    const feeds = Array.isArray(body.feedUris)
+      ? body.feedUris.filter((u) => u.startsWith("at://")).slice(0, 3).map((uri) => ({ uri }))
+      : undefined;
+
+    const spRes = await agent.com.atproto.repo.createRecord({
+      repo: repoDid,
+      collection: "app.bsky.graph.starterpack",
+      record: {
+        $type: "app.bsky.graph.starterpack",
+        name,
+        description: body.description?.trim() || undefined,
+        list: listRes.data.uri,
+        feeds: feeds && feeds.length > 0 ? feeds : undefined,
+        createdAt: nowIso,
+      },
+    });
+
+    return c.json(
+      {
+        ok: true,
+        uri: spRes.data.uri,
+        cid: spRes.data.cid,
+        listUri: listRes.data.uri,
+        memberCount: memberDids.length,
+      },
+      201,
+    );
+  } catch (err) {
+    console.error("[create-starter-pack]", err);
+    return c.json({ error: "Failed to create starter pack", message: err instanceof Error ? err.message : String(err) }, 500);
   }
 });
 
