@@ -40,6 +40,7 @@ import {
   Zap,
 } from "lucide-react";
 import PageHeader from "@/components/PageHeader";
+import ApiErrorAlert from "@/components/ApiErrorAlert";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -58,8 +59,14 @@ export default function Dashboard() {
   const queryClient = useQueryClient();
   const [triggeringIndex, setTriggeringIndex] = useState(false);
 
-  const { data: overview, isLoading: loadingOverview } = useGetStatsOverview();
-  const { data: feeds } = useListFeeds();
+  const {
+    data: overview,
+    isLoading: loadingOverview,
+    isError: overviewError,
+    error: overviewErrObj,
+    refetch: refetchOverview,
+  } = useGetStatsOverview();
+  const { data: feeds, isError: feedsError, error: feedsErrObj, refetch: refetchFeeds } = useListFeeds();
   const { data: pulse } = useGetStatsPulse();
   const { data: budget } = useGetD1Budget({ days: 7 });
   const { data: activity7d } = useGet7DayActivity();
@@ -154,6 +161,18 @@ export default function Dashboard() {
           </>
         }
       />
+
+      {/* API / D1 Outage Alert */}
+      {(overviewError || feedsError) && (
+        <ApiErrorAlert
+          title="Backend Worker or D1 Database Unavailable"
+          error={feedsErrObj ?? overviewErrObj}
+          onRetry={() => {
+            refetchOverview();
+            refetchFeeds();
+          }}
+        />
+      )}
 
       {/* Publisher Identity Strip */}
       {profile && (
