@@ -34,6 +34,16 @@ function serializeFeed(
   };
 }
 
+function isMissingColumnError(err: unknown): boolean {
+  let cur: unknown = err;
+  for (let depth = 0; depth < 4 && cur; depth++) {
+    const msg = cur instanceof Error ? cur.message : String(cur);
+    if (msg.includes("no such column")) return true;
+    cur = (cur as { cause?: unknown }).cause;
+  }
+  return false;
+}
+
 async function getFeedWithCount(env: Env, id: number) {
   let feedRow: typeof feedsTable.$inferSelect | undefined;
   try {
@@ -41,8 +51,7 @@ async function getFeedWithCount(env: Env, id: number) {
     const rows = await db.select().from(feedsTable).where(eq(feedsTable.id, id));
     feedRow = rows[0];
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (!msg.includes("no such column")) throw err;
+    if (!isMissingColumnError(err)) throw err;
     const legacy = await env.DB.prepare(
       `SELECT id, record_name AS recordName, display_name AS displayName, description, avatar_url AS avatarUrl,
               is_active AS isActive, published_at AS publishedAt, created_at AS createdAt, updated_at AS updatedAt
@@ -73,8 +82,7 @@ route.get("/feeds", async (c) => {
       const db = createDb(c.env.DB);
       feeds = await db.select().from(feedsTable).orderBy(feedsTable.createdAt);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (!msg.includes("no such column")) throw err;
+      if (!isMissingColumnError(err)) throw err;
       const legacy = await c.env.DB.prepare(
         `SELECT id, record_name AS recordName, display_name AS displayName, description, avatar_url AS avatarUrl,
                 is_active AS isActive, published_at AS publishedAt, created_at AS createdAt, updated_at AS updatedAt
