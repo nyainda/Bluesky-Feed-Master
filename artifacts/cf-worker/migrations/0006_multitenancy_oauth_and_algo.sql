@@ -1,5 +1,28 @@
 -- 0006_multitenancy_oauth_and_algo.sql — Multi-tenancy, scoped API/MCP tokens, OAuth 2.1 PKCE, VIP unfollow whitelist, and algorithm V3 metadata
 
+-- 0. Bring existing V1/V2 tables up to the V3 schema before creating tenant indexes.
+-- Existing rows are preserved and assigned to the legacy "default" workspace.
+ALTER TABLE feeds ADD COLUMN ranking_mode TEXT NOT NULL DEFAULT 'balanced';
+ALTER TABLE feeds ADD COLUMN filter_config_json TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE feeds ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'default';
+
+ALTER TABLE keywords ADD COLUMN kind TEXT NOT NULL DEFAULT 'include';
+
+ALTER TABLE indexed_posts ADD COLUMN langs TEXT NOT NULL DEFAULT '';
+ALTER TABLE indexed_posts ADD COLUMN has_media INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE indexed_posts ADD COLUMN has_alt_text INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE indexed_posts ADD COLUMN is_reply INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE indexed_posts ADD COLUMN link_domains TEXT NOT NULL DEFAULT '';
+ALTER TABLE indexed_posts ADD COLUMN word_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE indexed_posts ADD COLUMN hashtag_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE indexed_posts ADD COLUMN root_uri TEXT;
+
+ALTER TABLE feed_ranked_posts ADD COLUMN author_did TEXT;
+ALTER TABLE feed_ranked_posts ADD COLUMN score_breakdown_json TEXT NOT NULL DEFAULT '{}';
+
+ALTER TABLE scheduled_posts ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'default';
+ALTER TABLE syndication_platforms ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'default';
+
 -- 1. Multi-tenant accounts & encrypted Bluesky credential vault
 CREATE TABLE IF NOT EXISTS tenants (
   id TEXT PRIMARY KEY,
