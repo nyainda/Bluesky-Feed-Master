@@ -18,6 +18,7 @@ import { batchMarkAuthorsDirty } from "./author-scoring";
 import { enqueueFollowItems, ensureFollowQueueTable } from "./scheduled-follow";
 import { recordD1Meta, refreshFeedStatsCache } from "./d1-metrics";
 import {
+  compileRegexPatterns,
   evaluateFeedMatch,
   extractPostFeatures,
   parseFeedFilterConfig,
@@ -87,17 +88,27 @@ export async function runJetstreamIndexer(
     const exc = [...new Set([...(excludeByFeed.get(feed.id) ?? []), ...config.excludeKeywords])];
     const allowed = new Set<string>([...config.allowedAuthors, ...(authorsByFeed.get(feed.id) ?? [])]);
     const blocked = new Set<string>(config.blockedAuthors);
+    const compiledRegexes = compileRegexPatterns(config.regexPatterns);
 
-    if (inc.length === 0 && allowed.size === 0) continue;
+    if (
+      inc.length === 0 &&
+      allowed.size === 0 &&
+      config.includeDomains.length === 0 &&
+      compiledRegexes.length === 0
+    ) {
+      continue;
+    }
 
     for (const k of inc) allPreFilterTerms.add(k);
     for (const a of allowed) allPreFilterTerms.add(a);
+    for (const d of config.includeDomains) allPreFilterTerms.add(d);
 
     compiledRules.push({
       feedId: feed.id,
       recordName: feed.recordName,
       includeKeywords: inc,
       excludeKeywords: exc,
+      compiledRegexes,
       allowedAuthorsSet: allowed,
       blockedAuthorsSet: blocked,
       config,
@@ -114,13 +125,23 @@ export async function runJetstreamIndexer(
   // Build single compiled regex for pre-parse rejection
   const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   const preFilterTerms = [...allPreFilterTerms].filter((t) => t.length > 0);
-  const quickTestRegex =
-    preFilterTerms.length > 0 ? new RegExp(preFilterTerms.map(escapeRegex).join("|"), "i") : null;
+  const hasAnyRegexRules = compiledRules.some((r) => (r.compiledRegexes?.length ?? 0) > 0);
+  const quickTestRegex = hasAnyRegexRules
+    ? null
+    : preFilterTerms.length > 0
+      ? new RegExp(preFilterTerms.map(escapeRegex).join("|"), "i")
+      : null;
 
-  // ── Phase 2: Load stored cursor ────────────────────────────────────────────
+  // ── Phase 2: Load stored cursor (snap to live if older than 30 min) ────────
   const cursorRow = await env.DB.prepare("SELECT value FROM cron_settings WHERE key = 'jetstream_cursor'")
     .first<{ value: string }>();
-  const cursor = cursorRow?.value ?? null;
+  let cursor = cursorRow?.value ?? null;
+  if (cursor) {
+    const cursorMs = Number(cursor) / 1_000;
+    if (!Number.isFinite(cursorMs) || Date.now() - cursorMs > 30 * 60_000) {
+      cursor = null;
+    }
+  }
 
   // ── Phase 3: Collect WebSocket stream with pre-parse filtering ─────────────
   const url = new URL(JETSTREAM_URL);
@@ -154,9 +175,8 @@ export async function runJetstreamIndexer(
         // Pre-parse fast reject: skip deletes, updates, identity/account events in C++ substring scan
         if (raw.includes('"operation":"create"')) {
           if (
-            quickTestRegex &&
             raw.includes('"app.bsky.feed.post"') &&
-            quickTestRegex.test(raw)
+            (hasAnyRegexRules || (quickTestRegex && quickTestRegex.test(raw)))
           ) {
             try {
               const parsed = JSON.parse(raw) as JetstreamEvent;
@@ -312,12 +332,14 @@ export async function runJetstreamIndexer(
       allStmts.push(
         env.DB.prepare(
           `INSERT INTO indexed_posts
-             (uri, cid, author, text, algo_tags, indexed_at, likes, reposts, replies, quotes, langs, has_media, has_alt_text, is_reply)
-           VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0, 0, ?, ?, ?, ?)
+             (uri, cid, author, text, algo_tags, indexed_at, likes, reposts, replies, quotes,
+              langs, has_media, has_alt_text, is_reply, link_domains, word_count, hashtag_count, root_uri)
+           VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0, 0, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(uri) DO UPDATE SET
              langs = CASE WHEN langs = '' THEN excluded.langs ELSE langs END,
              has_media = MAX(has_media, excluded.has_media),
-             has_alt_text = MAX(has_alt_text, excluded.has_alt_text)`,
+             has_alt_text = MAX(has_alt_text, excluded.has_alt_text),
+             link_domains = CASE WHEN link_domains = '' THEN excluded.link_domains ELSE link_domains END`,
         ).bind(
           post.uri,
           post.cid,
@@ -329,6 +351,10 @@ export async function runJetstreamIndexer(
           post.features.hasMedia,
           post.features.hasAltText,
           post.features.isReply,
+          post.features.linkDomains,
+          post.features.wordCount,
+          post.features.hashtagCount,
+          post.features.rootUri,
         ),
       );
 

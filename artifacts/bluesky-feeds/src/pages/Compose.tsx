@@ -16,11 +16,14 @@ import {
   Hash,
   Heart,
   ImagePlus,
+  Link2,
   Loader2,
+  Lock,
   Plus,
   Quote,
   Repeat2,
   Send,
+  ShieldCheck,
   Sparkles,
   Trash2,
   X,
@@ -63,6 +66,12 @@ export default function Compose() {
   const [quoteUri, setQuoteUri] = useState("");
   const [quoteCid, setQuoteCid] = useState("");
   const [showQuote, setShowQuote] = useState(false);
+  const [showLinkCard, setShowLinkCard] = useState(false);
+  const [extUri, setExtUri] = useState("");
+  const [extTitle, setExtTitle] = useState("");
+  const [extDesc, setExtDesc] = useState("");
+  const [threadgate, setThreadgate] = useState<"everyone" | "mentioned" | "following" | "nobody">("everyone");
+  const [disableQuotes, setDisableQuotes] = useState(false);
   const [mode, setMode] = useState<"now" | "schedule">("now");
   const [scheduledAt, setScheduledAt] = useState("");
 
@@ -167,6 +176,16 @@ export default function Compose() {
           threadParts: rest.length > 0 ? rest : undefined,
           langs: langs.length > 0 ? langs : undefined,
           quote: quoteUri.trim() && quoteCid.trim() ? { uri: quoteUri.trim(), cid: quoteCid.trim() } : undefined,
+          externalCard:
+            showLinkCard && extUri.trim()
+              ? {
+                  uri: extUri.trim(),
+                  title: extTitle.trim() || extUri.trim(),
+                  description: extDesc.trim() || undefined,
+                }
+              : undefined,
+          threadgate: threadgate !== "everyone" ? threadgate : undefined,
+          disableQuotes: disableQuotes || undefined,
           images:
             images.length > 0
               ? images.map((img) => ({
@@ -183,6 +202,12 @@ export default function Compose() {
       setQuoteUri("");
       setQuoteCid("");
       setShowQuote(false);
+      setExtUri("");
+      setExtTitle("");
+      setExtDesc("");
+      setShowLinkCard(false);
+      setThreadgate("everyone");
+      setDisableQuotes(false);
       queryClient.invalidateQueries({ queryKey: ["/api/bluesky/my-posts"] });
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to publish post");
@@ -316,6 +341,64 @@ export default function Compose() {
                 </div>
               )}
 
+              {/* External Link Card Embed optional panel */}
+              {showLinkCard && (
+                <div className="rounded-xl border border-border/80 bg-muted/30 p-3 space-y-2">
+                  <div className="text-[11px] font-semibold flex items-center gap-1.5">
+                    <Link2 className="h-3.5 w-3.5 text-primary" /> External Link Preview Card (`app.bsky.embed.external`)
+                  </div>
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <Input
+                      value={extUri}
+                      onChange={(e) => setExtUri(e.target.value)}
+                      placeholder="https://example.com/article"
+                      className="h-8 font-mono text-xs"
+                    />
+                    <Input
+                      value={extTitle}
+                      onChange={(e) => setExtTitle(e.target.value)}
+                      placeholder="Card Headline"
+                      className="h-8 text-xs"
+                    />
+                  </div>
+                  <Input
+                    value={extDesc}
+                    onChange={(e) => setExtDesc(e.target.value)}
+                    placeholder="Short card summary (optional)"
+                    className="h-8 text-xs"
+                  />
+                </div>
+              )}
+
+              {/* Threadgate & Postgate Controls */}
+              {mode === "now" && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border/70 bg-muted/20 px-3 py-2 text-xs">
+                  <div className="flex items-center gap-2">
+                    <ShieldCheck className="h-3.5 w-3.5 text-primary" />
+                    <span className="font-medium">Who can reply (Threadgate):</span>
+                    <select
+                      value={threadgate}
+                      onChange={(e) => setThreadgate(e.target.value as typeof threadgate)}
+                      className="h-7 rounded-md border border-input bg-background px-2 text-xs"
+                    >
+                      <option value="everyone">Everyone</option>
+                      <option value="mentioned">Mentioned users only</option>
+                      <option value="following">People you follow</option>
+                      <option value="nobody">Nobody (lock replies)</option>
+                    </select>
+                  </div>
+                  <label className="flex items-center gap-1.5 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={disableQuotes}
+                      onChange={(e) => setDisableQuotes(e.target.checked)}
+                    />
+                    <Lock className="h-3 w-3 text-muted-foreground" />
+                    <span>Disable quote-posts (Postgate)</span>
+                  </label>
+                </div>
+              )}
+
               {/* Toolbar & Scheduling Controls */}
               <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border/60 pt-3">
                 <div className="flex flex-wrap items-center gap-2">
@@ -340,6 +423,16 @@ export default function Compose() {
                     className="h-8 gap-1 text-xs"
                   >
                     <Quote className="h-3.5 w-3.5" /> Quote Post
+                  </Button>
+
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setShowLinkCard((v) => !v)}
+                    className="h-8 gap-1 text-xs"
+                  >
+                    <Link2 className="h-3.5 w-3.5" /> Link Card
                   </Button>
 
                   <select

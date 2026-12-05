@@ -1,11 +1,12 @@
 import { Hono } from "hono";
-import { asc, desc, eq } from "drizzle-orm";
+import { asc, desc, eq, and } from "drizzle-orm";
 import { createDb, followerSnapshotsTable, scheduledPostsTable } from "../db";
 import type { Env } from "../index";
 import { syndicatePost } from "../lib/syndication";
-import { getAuthenticatedAgent } from "../lib/bsky-session";
+import { getAgentForTenant } from "../lib/bsky-session";
+import { getAuthContext, hasScope, type HonoAppEnv } from "../middleware/auth";
 
-const route = new Hono<{ Bindings: Env }>();
+const route = new Hono<HonoAppEnv>();
 
 // GET /api/bluesky/follower-growth
 route.get("/bluesky/follower-growth", async (c) => {
@@ -66,12 +67,16 @@ route.post("/bluesky/snapshot-followers", async (c) => {
 
 // GET /api/bluesky/scheduled
 route.get("/bluesky/scheduled", async (c) => {
+  const auth = getAuthContext(c);
   const db = createDb(c.env.DB);
   try {
-    const posts = await db
-      .select()
-      .from(scheduledPostsTable)
-      .orderBy(asc(scheduledPostsTable.scheduledAt));
+    const q = db.select().from(scheduledPostsTable);
+    const posts =
+      auth.role === "owner" && auth.tenantId === "default"
+        ? await q.orderBy(asc(scheduledPostsTable.scheduledAt))
+        : await q
+            .where(eq(scheduledPostsTable.tenantId, auth.tenantId))
+            .orderBy(asc(scheduledPostsTable.scheduledAt));
 
     return c.json(posts.map(p => ({
       id: p.id,
@@ -92,6 +97,10 @@ route.get("/bluesky/scheduled", async (c) => {
 
 // POST /api/bluesky/scheduled
 route.post("/bluesky/scheduled", async (c) => {
+  const auth = getAuthContext(c);
+  if (!hasScope(auth, "posts:write")) {
+    return c.json({ error: "Forbidden", message: "posts:write scope required" }, 403);
+  }
   let body: { text?: string; threadParts?: string[]; isThread?: boolean; scheduledAt?: string } = {};
   try { body = await c.req.json(); } catch {
     return c.json({ error: "Invalid JSON body" }, 400);
@@ -107,6 +116,7 @@ route.post("/bluesky/scheduled", async (c) => {
   const db = createDb(c.env.DB);
   try {
     const [post] = await db.insert(scheduledPostsTable).values({
+      tenantId: auth.tenantId,
       text: body.text.trim(),
       threadParts: body.isThread && Array.isArray(body.threadParts) ? JSON.stringify(body.threadParts) : null,
       isThread: body.isThread ?? false,
@@ -133,11 +143,19 @@ route.post("/bluesky/scheduled", async (c) => {
 
 // DELETE /api/bluesky/scheduled/:id
 route.delete("/bluesky/scheduled/:id", async (c) => {
+  const auth = getAuthContext(c);
+  if (!hasScope(auth, "posts:write")) {
+    return c.json({ error: "Forbidden", message: "posts:write scope required" }, 403);
+  }
   const id = parseInt(c.req.param("id"), 10);
   if (isNaN(id)) return c.json({ error: "Invalid id" }, 400);
   const db = createDb(c.env.DB);
   try {
-    await db.delete(scheduledPostsTable).where(eq(scheduledPostsTable.id, id));
+    const whereClause =
+      auth.role === "owner"
+        ? eq(scheduledPostsTable.id, id)
+        : and(eq(scheduledPostsTable.id, id), eq(scheduledPostsTable.tenantId, auth.tenantId));
+    await db.delete(scheduledPostsTable).where(whereClause);
     return c.json({ ok: true });
   } catch (err) {
     console.error("deleteScheduledPost failed:", err);
@@ -145,10 +163,11 @@ route.delete("/bluesky/scheduled/:id", async (c) => {
   }
 });
 
-// POST /api/bluesky/compose
+// POST /api/bluesky/compose — single/thread with images+alt, external link card, quote, threadgate, postgate
 route.post("/bluesky/compose", async (c) => {
-  if (!c.env.BLUESKY_HANDLE || !c.env.BLUESKY_APP_PASSWORD) {
-    return c.json({ error: "BLUESKY_HANDLE and BLUESKY_APP_PASSWORD required" }, 400);
+  const auth = getAuthContext(c);
+  if (!hasScope(auth, "posts:write")) {
+    return c.json({ error: "Forbidden", message: "posts:write scope required" }, 403);
   }
 
   let body: {
@@ -158,6 +177,10 @@ route.post("/bluesky/compose", async (c) => {
     replyTo?: { uri: string; cid: string };
     langs?: string[];
     quote?: { uri: string; cid: string };
+    externalCard?: { uri: string; title: string; description?: string };
+    threadgate?: "everyone" | "mentioned" | "following" | "nobody" | "list";
+    threadgateListUri?: string;
+    disableQuotes?: boolean;
     images?: Array<{ dataBase64: string; mimeType?: string; alt?: string }>;
   } = {};
   try {
@@ -170,7 +193,7 @@ route.post("/bluesky/compose", async (c) => {
 
   try {
     const { RichText } = await import("@atproto/api");
-    const agent = await getAuthenticatedAgent(c.env);
+    const agent = await getAgentForTenant(c.env, auth.tenantId);
 
     const extraParts = Array.isArray(body.threadParts) && body.threadParts.length > 0
       ? body.threadParts.filter((t) => typeof t === "string" && t.trim().length > 0)
@@ -181,7 +204,6 @@ route.post("/bluesky/compose", async (c) => {
     const posts = extraParts.length > 0 ? [body.text, ...extraParts] : [body.text];
     const langs = Array.isArray(body.langs) && body.langs.length > 0 ? body.langs.slice(0, 3) : undefined;
 
-    // Upload images (max 4) for the lead post if provided
     let firstPostEmbed: Record<string, unknown> | undefined;
     const uploadedImages: Array<{ image: unknown; alt: string }> = [];
 
@@ -205,6 +227,18 @@ route.post("/bluesky/compose", async (c) => {
     }
 
     const validQuote = body.quote?.uri && body.quote?.cid ? { uri: body.quote.uri, cid: body.quote.cid } : undefined;
+    const validExt =
+      body.externalCard?.uri && /^https?:\/\//.test(body.externalCard.uri)
+        ? {
+            $type: "app.bsky.embed.external",
+            external: {
+              uri: body.externalCard.uri.trim(),
+              title: (body.externalCard.title || body.externalCard.uri).trim().slice(0, 250),
+              description: (body.externalCard.description || "").trim().slice(0, 400),
+            },
+          }
+        : undefined;
+
     if (uploadedImages.length > 0 && validQuote) {
       firstPostEmbed = {
         $type: "app.bsky.embed.recordWithMedia",
@@ -216,11 +250,19 @@ route.post("/bluesky/compose", async (c) => {
         $type: "app.bsky.embed.images",
         images: uploadedImages,
       };
+    } else if (validQuote && validExt) {
+      firstPostEmbed = {
+        $type: "app.bsky.embed.recordWithMedia",
+        record: { $type: "app.bsky.embed.record", record: validQuote },
+        media: validExt,
+      };
     } else if (validQuote) {
       firstPostEmbed = {
         $type: "app.bsky.embed.record",
         record: validQuote,
       };
+    } else if (validExt) {
+      firstPostEmbed = validExt;
     }
 
     let replyRef: { root: { uri: string; cid: string }; parent: { uri: string; cid: string } } | undefined;
@@ -245,6 +287,52 @@ route.post("/bluesky/compose", async (c) => {
       uris.push(result.uri);
       if (!rootRef) rootRef = { uri: result.uri, cid: result.cid };
       replyRef = { root: rootRef, parent: { uri: result.uri, cid: result.cid } };
+    }
+
+    // Apply ATProto Threadgate & Postgate rules on root post if requested
+    if (rootRef?.uri && agent.session?.did) {
+      const rkey = rootRef.uri.split("/").pop() || "";
+      const repoDid = agent.session.did;
+      const nowIso = new Date().toISOString();
+
+      if (body.threadgate && body.threadgate !== "everyone" && rkey) {
+        const allow: Array<Record<string, unknown>> = [];
+        if (body.threadgate === "mentioned") allow.push({ $type: "app.bsky.feed.threadgate#mentionRule" });
+        else if (body.threadgate === "following") allow.push({ $type: "app.bsky.feed.threadgate#followingRule" });
+        else if (body.threadgate === "list" && body.threadgateListUri?.startsWith("at://")) {
+          allow.push({ $type: "app.bsky.feed.threadgate#listRule", list: body.threadgateListUri });
+        }
+        // "nobody" -> empty allow array
+        await agent.com.atproto.repo
+          .putRecord({
+            repo: repoDid,
+            collection: "app.bsky.feed.threadgate",
+            rkey,
+            record: {
+              $type: "app.bsky.feed.threadgate",
+              post: rootRef.uri,
+              allow,
+              createdAt: nowIso,
+            },
+          })
+          .catch((e) => console.warn("[compose] threadgate failed:", e));
+      }
+
+      if (body.disableQuotes && rkey) {
+        await agent.com.atproto.repo
+          .putRecord({
+            repo: repoDid,
+            collection: "app.bsky.feed.postgate",
+            rkey,
+            record: {
+              $type: "app.bsky.feed.postgate",
+              post: rootRef.uri,
+              embeddingRules: [{ $type: "app.bsky.feed.postgate#disableRule" }],
+              createdAt: nowIso,
+            },
+          })
+          .catch((e) => console.warn("[compose] postgate failed:", e));
+      }
     }
 
     if (rootRef?.uri) {

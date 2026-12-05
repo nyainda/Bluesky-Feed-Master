@@ -1,14 +1,47 @@
-import { Hono } from "hono";
-import type { Env } from "../index";
+import { Hono, type Context } from "hono";
 import {
   enqueueScheduledUnfollowItems,
   getScheduledUnfollowStatus,
   clearScheduledUnfollowQueue,
 } from "../lib/scheduled-unfollow";
+import { enqueueFollowItems } from "../lib/scheduled-follow";
 import { getAutoFollowSettings } from "../lib/auto-follow";
-import { getAuthenticatedAgent, getPublicAgent } from "../lib/bsky-session";
+import { getAgentForTenant, getPublicAgent } from "../lib/bsky-session";
+import { getAuthContext, hasScope, type AuthScope, type HonoAppEnv } from "../middleware/auth";
 
-const route = new Hono<{ Bindings: Env }>();
+const route = new Hono<HonoAppEnv>();
+
+async function requireTenantAgent(c: Context<HonoAppEnv>, scope: AuthScope = "audience:write") {
+  const auth = getAuthContext(c);
+  if (!hasScope(auth, scope)) {
+    return { error: c.json({ error: `Missing required scope: ${scope}` }, 403) };
+  }
+  try {
+    const agent = await getAgentForTenant(c.env, auth.tenantId);
+    return {
+      agent,
+      auth,
+      actorDid: agent.session?.did ?? c.env.FEEDGEN_PUBLISHER_DID,
+    };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return { error: c.json({ error: message }, 400) };
+  }
+}
+
+async function resolveTenantActorDid(c: Context<HonoAppEnv>): Promise<string | null> {
+  const auth = getAuthContext(c);
+  if (auth.tenantId !== "default") {
+    try {
+      const row = await c.env.DB.prepare(
+        "SELECT bsky_did, bsky_handle FROM tenants WHERE id = ?",
+      ).bind(auth.tenantId).first<{ bsky_did: string | null; bsky_handle: string | null }>();
+      if (row?.bsky_did) return row.bsky_did;
+      if (row?.bsky_handle) return row.bsky_handle;
+    } catch { /* fallback */ }
+  }
+  return c.env.FEEDGEN_PUBLISHER_DID || null;
+}
 
 // Bluesky getFollowers/getFollows return ProfileView which has NO followersCount/followsCount.
 // Those fields only exist on ProfileViewDetailed, returned by getProfiles. Batch-fetch to enrich.
@@ -34,12 +67,11 @@ async function batchGetProfileDetails(
 }
 
 route.get("/bluesky/followers", async (c) => {
-  const publisherDid = c.env.FEEDGEN_PUBLISHER_DID;
+  const publisherDid = await resolveTenantActorDid(c);
   if (!publisherDid) return c.json({ error: "FEEDGEN_PUBLISHER_DID not configured" }, 404);
 
   try {
-    const { AtpAgent } = await import("@atproto/api");
-    const agent = new AtpAgent({ service: "https://public.api.bsky.app" });
+    const agent = getPublicAgent();
     const cursor = c.req.query("cursor");
     const limit = Math.min(parseInt(c.req.query("limit") || "50", 10), 100);
 
@@ -69,18 +101,16 @@ route.get("/bluesky/followers", async (c) => {
 });
 
 route.get("/bluesky/following", async (c) => {
-  const publisherDid = c.env.FEEDGEN_PUBLISHER_DID;
-  if (!publisherDid) return c.json({ error: "FEEDGEN_PUBLISHER_DID not configured" }, 404);
-  if (!c.env.BLUESKY_HANDLE || !c.env.BLUESKY_APP_PASSWORD) {
-    return c.json({ error: "BLUESKY_HANDLE and BLUESKY_APP_PASSWORD required" }, 400);
-  }
+  const ctx = await requireTenantAgent(c, "feeds:read");
+  if ("error" in ctx) return ctx.error;
+  const { agent, actorDid } = ctx;
+  if (!actorDid) return c.json({ error: "FEEDGEN_PUBLISHER_DID not configured" }, 404);
 
   try {
-    const agent = await getAuthenticatedAgent(c.env);
     const cursor = c.req.query("cursor");
     const limit = Math.min(parseInt(c.req.query("limit") || "50", 10), 100);
 
-    const result = await agent.getFollows({ actor: publisherDid, limit, cursor });
+    const result = await agent.getFollows({ actor: actorDid, limit, cursor });
     // getFollows returns ProfileView[] (no counts) — enrich with ProfileViewDetailed via getProfiles
     const details = await batchGetProfileDetails(agent, result.data.follows.map((f) => f.did));
     return c.json({
@@ -107,9 +137,10 @@ route.get("/bluesky/following", async (c) => {
 });
 
 route.post("/bluesky/follow", async (c) => {
-  if (!c.env.BLUESKY_HANDLE || !c.env.BLUESKY_APP_PASSWORD) {
-    return c.json({ error: "BLUESKY_HANDLE and BLUESKY_APP_PASSWORD required" }, 400);
-  }
+  const ctx = await requireTenantAgent(c, "audience:write");
+  if ("error" in ctx) return ctx.error;
+  const { agent } = ctx;
+
   let body: unknown;
   try {
     body = await c.req.json();
@@ -120,7 +151,6 @@ route.post("/bluesky/follow", async (c) => {
   if (!did) return c.json({ error: "did is required" }, 400);
 
   try {
-    const agent = await getAuthenticatedAgent(c.env);
     await agent.follow(String(did));
     return c.json({ success: true });
   } catch (err) {
@@ -130,9 +160,10 @@ route.post("/bluesky/follow", async (c) => {
 });
 
 route.post("/bluesky/unfollow", async (c) => {
-  if (!c.env.BLUESKY_HANDLE || !c.env.BLUESKY_APP_PASSWORD) {
-    return c.json({ error: "BLUESKY_HANDLE and BLUESKY_APP_PASSWORD required" }, 400);
-  }
+  const ctx = await requireTenantAgent(c, "audience:write");
+  if ("error" in ctx) return ctx.error;
+  const { agent } = ctx;
+
   let body: unknown;
   try {
     body = await c.req.json();
@@ -143,7 +174,6 @@ route.post("/bluesky/unfollow", async (c) => {
   if (!followUri) return c.json({ error: "followUri is required" }, 400);
 
   try {
-    const agent = await getAuthenticatedAgent(c.env);
     await agent.deleteFollow(String(followUri));
     return c.json({ success: true });
   } catch (err) {
@@ -153,9 +183,10 @@ route.post("/bluesky/unfollow", async (c) => {
 });
 
 route.post("/bluesky/bulk-follow", async (c) => {
-  if (!c.env.BLUESKY_HANDLE || !c.env.BLUESKY_APP_PASSWORD) {
-    return c.json({ error: "BLUESKY_HANDLE and BLUESKY_APP_PASSWORD required" }, 400);
-  }
+  const ctx = await requireTenantAgent(c, "audience:write");
+  if ("error" in ctx) return ctx.error;
+  const { agent } = ctx;
+
   let body: unknown;
   try { body = await c.req.json(); } catch {
     return c.json({ error: "Invalid JSON body" }, 400);
@@ -171,7 +202,6 @@ route.post("/bluesky/bulk-follow", async (c) => {
   const directDids = dids.slice(0, DIRECT_LIMIT).map(String);
   const queueDids  = dids.slice(DIRECT_LIMIT).map(String);
 
-  const agent = await getAuthenticatedAgent(c.env);
   let succeeded = 0;
   let failed = 0;
 
@@ -204,9 +234,10 @@ route.post("/bluesky/bulk-follow", async (c) => {
 });
 
 route.post("/bluesky/bulk-unfollow", async (c) => {
-  if (!c.env.BLUESKY_HANDLE || !c.env.BLUESKY_APP_PASSWORD) {
-    return c.json({ error: "BLUESKY_HANDLE and BLUESKY_APP_PASSWORD required" }, 400);
-  }
+  const ctx = await requireTenantAgent(c, "audience:write");
+  if ("error" in ctx) return ctx.error;
+  const { agent } = ctx;
+
   let body: unknown;
   try { body = await c.req.json(); } catch {
     return c.json({ error: "Invalid JSON body" }, 400);
@@ -228,14 +259,23 @@ route.post("/bluesky/bulk-unfollow", async (c) => {
     dids.forEach((did) => allItems.push({ did: String(did), followUri: null }));
   }
 
+  // Filter out whitelisted VIP accounts before touching Bluesky!
+  let whitelistSet = new Set<string>();
+  try {
+    const wlRows = await c.env.DB.prepare(
+      "SELECT did FROM auto_unfollow_whitelist WHERE tenant_id = ?",
+    ).bind(ctx.auth.tenantId).all<{ did: string }>();
+    whitelistSet = new Set(wlRows.results.map((r) => r.did));
+  } catch { /* whitelist table not migrated yet */ }
+  const filteredItems = allItems.filter((item) => !whitelistSet.has(item.did));
+
   // For small batches (≤ 30 with URIs, ≤ 15 without): unfollow directly — same fast path as
   // manual unfollow. For larger batches: unfollow first chunk instantly, queue the rest.
-  const hasUris    = allItems.some(i => i.followUri);
+  const hasUris    = filteredItems.some(i => i.followUri);
   const DIRECT_LIMIT = hasUris ? 30 : 15;
-  const directItems = allItems.slice(0, DIRECT_LIMIT);
-  const queueItems  = allItems.slice(DIRECT_LIMIT);
+  const directItems = filteredItems.slice(0, DIRECT_LIMIT);
+  const queueItems  = filteredItems.slice(DIRECT_LIMIT);
 
-  const agent = await getAuthenticatedAgent(c.env);
   let succeeded = 0;
   let failed    = 0;
 
@@ -272,9 +312,9 @@ route.post("/bluesky/bulk-unfollow", async (c) => {
 });
 
 route.post("/bluesky/unfollow-non-followers", async (c) => {
-  if (!c.env.BLUESKY_HANDLE || !c.env.BLUESKY_APP_PASSWORD) {
-    return c.json({ error: "BLUESKY_HANDLE and BLUESKY_APP_PASSWORD required" }, 400);
-  }
+  const ctx = await requireTenantAgent(c, "audience:write");
+  if ("error" in ctx) return ctx.error;
+  const { agent } = ctx;
 
   let withinDays = 90;
   try {
@@ -298,16 +338,25 @@ route.post("/bluesky/unfollow-non-followers", async (c) => {
     return c.json({ error: "Failed to query follow log" }, 500);
   }
 
-  if (rows.results.length === 0) {
+  // Exclude VIP whitelisted accounts
+  let whitelistSet = new Set<string>();
+  try {
+    const wlRows = await c.env.DB.prepare(
+      "SELECT did FROM auto_unfollow_whitelist WHERE tenant_id = ?",
+    ).bind(ctx.auth.tenantId).all<{ did: string }>();
+    whitelistSet = new Set(wlRows.results.map((r) => r.did));
+  } catch { /* whitelist table optional */ }
+  const nonWhitelisted = rows.results.filter((r) => !whitelistSet.has(r.did));
+
+  if (nonWhitelisted.length === 0) {
     return c.json({ succeeded: 0, failed: 0, errors: [], message: `No non-followers found in the last ${withinDays} days.` });
   }
 
   // Unfollow directly up to 25, queue the rest
   const DIRECT_LIMIT = 25;
-  const directRows = rows.results.slice(0, DIRECT_LIMIT);
-  const queueRows  = rows.results.slice(DIRECT_LIMIT);
+  const directRows = nonWhitelisted.slice(0, DIRECT_LIMIT);
+  const queueRows  = nonWhitelisted.slice(DIRECT_LIMIT);
 
-  const agent = await getAuthenticatedAgent(c.env);
   let succeeded = 0;
   let failed    = 0;
 
@@ -545,22 +594,19 @@ route.post("/bluesky/sync-engagement", async (c) => {
 });
 
 route.get("/bluesky/not-following-back", async (c) => {
-  const publisherDid = c.env.FEEDGEN_PUBLISHER_DID;
-  if (!publisherDid) return c.json({ error: "FEEDGEN_PUBLISHER_DID not configured" }, 404);
-  if (!c.env.BLUESKY_HANDLE || !c.env.BLUESKY_APP_PASSWORD) {
-    return c.json({ error: "BLUESKY_HANDLE and BLUESKY_APP_PASSWORD required" }, 400);
-  }
+  const ctx = await requireTenantAgent(c, "feeds:read");
+  if ("error" in ctx) return ctx.error;
+  const { agent, actorDid } = ctx;
+  if (!actorDid) return c.json({ error: "FEEDGEN_PUBLISHER_DID not configured" }, 404);
 
   const cursor = c.req.query("cursor") || undefined;
   const pageSize = 100;
 
   try {
-    const agent = await getAuthenticatedAgent(c.env);
-
     // Authenticated getFollows: viewer.following = the publisher's follow record URI for each person (needed for unfollow)
     // viewer.followedBy = the follow record URI if they follow the publisher back (used for NFB filter)
     const result = await agent.getFollows({
-      actor: publisherDid,
+      actor: actorDid,
       limit: pageSize,
       cursor,
     });
@@ -597,15 +643,14 @@ route.get("/bluesky/not-following-back", async (c) => {
 // ── Like & Repost ─────────────────────────────────────────────────────────────
 
 route.post("/bluesky/like", async (c) => {
-  if (!c.env.BLUESKY_HANDLE || !c.env.BLUESKY_APP_PASSWORD)
-    return c.json({ error: "BLUESKY credentials not configured" }, 400);
+  const ctx = await requireTenantAgent(c, "posts:write");
+  if ("error" in ctx) return ctx.error;
   let body: unknown;
   try { body = await c.req.json(); } catch { return c.json({ error: "Invalid JSON" }, 400); }
   const { uri, cid } = body as Record<string, unknown>;
   if (!uri || !cid) return c.json({ error: "uri and cid are required" }, 400);
   try {
-    const agent = await getAuthenticatedAgent(c.env);
-    const result = await agent.like(String(uri), String(cid));
+    const result = await ctx.agent.like(String(uri), String(cid));
     return c.json({ ok: true, likeUri: result.uri });
   } catch (err) {
     return c.json({ ok: false, error: err instanceof Error ? err.message : String(err) }, 500);
@@ -613,15 +658,14 @@ route.post("/bluesky/like", async (c) => {
 });
 
 route.delete("/bluesky/like", async (c) => {
-  if (!c.env.BLUESKY_HANDLE || !c.env.BLUESKY_APP_PASSWORD)
-    return c.json({ error: "BLUESKY credentials not configured" }, 400);
+  const ctx = await requireTenantAgent(c, "posts:write");
+  if ("error" in ctx) return ctx.error;
   let body: unknown;
   try { body = await c.req.json(); } catch { return c.json({ error: "Invalid JSON" }, 400); }
   const { likeUri } = body as Record<string, unknown>;
   if (!likeUri) return c.json({ error: "likeUri is required" }, 400);
   try {
-    const agent = await getAuthenticatedAgent(c.env);
-    await agent.deleteLike(String(likeUri));
+    await ctx.agent.deleteLike(String(likeUri));
     return c.json({ ok: true });
   } catch (err) {
     return c.json({ ok: false, error: err instanceof Error ? err.message : String(err) }, 500);
@@ -629,15 +673,14 @@ route.delete("/bluesky/like", async (c) => {
 });
 
 route.post("/bluesky/repost", async (c) => {
-  if (!c.env.BLUESKY_HANDLE || !c.env.BLUESKY_APP_PASSWORD)
-    return c.json({ error: "BLUESKY credentials not configured" }, 400);
+  const ctx = await requireTenantAgent(c, "posts:write");
+  if ("error" in ctx) return ctx.error;
   let body: unknown;
   try { body = await c.req.json(); } catch { return c.json({ error: "Invalid JSON" }, 400); }
   const { uri, cid } = body as Record<string, unknown>;
   if (!uri || !cid) return c.json({ error: "uri and cid are required" }, 400);
   try {
-    const agent = await getAuthenticatedAgent(c.env);
-    const result = await agent.repost(String(uri), String(cid));
+    const result = await ctx.agent.repost(String(uri), String(cid));
     return c.json({ ok: true, repostUri: result.uri });
   } catch (err) {
     return c.json({ ok: false, error: err instanceof Error ? err.message : String(err) }, 500);
@@ -647,9 +690,8 @@ route.post("/bluesky/repost", async (c) => {
 // ── Server-side scheduled unfollow queue ─────────────────────────────────────
 
 route.post("/bluesky/unfollow-schedule", async (c) => {
-  if (!c.env.BLUESKY_HANDLE || !c.env.BLUESKY_APP_PASSWORD) {
-    return c.json({ error: "BLUESKY credentials not configured" }, 400);
-  }
+  const ctx = await requireTenantAgent(c, "audience:write");
+  if ("error" in ctx) return ctx.error;
   let body: unknown;
   try { body = await c.req.json(); } catch {
     return c.json({ error: "Invalid JSON body" }, 400);
@@ -1017,9 +1059,9 @@ route.get("/bluesky/starter-pack-preview", async (c) => {
 });
 
 route.post("/bluesky/starter-packs", async (c) => {
-  if (!c.env.BLUESKY_HANDLE || !c.env.BLUESKY_APP_PASSWORD) {
-    return c.json({ error: "BLUESKY_HANDLE and BLUESKY_APP_PASSWORD required" }, 400);
-  }
+  const ctx = await requireTenantAgent(c, "audience:write");
+  if ("error" in ctx) return ctx.error;
+  const { agent, actorDid } = ctx;
 
   let body: { name?: string; description?: string; memberDids?: string[]; feedUris?: string[] } = {};
   try {
@@ -1037,8 +1079,7 @@ route.post("/bluesky/starter-packs", async (c) => {
   if (memberDids.length === 0) return c.json({ error: "At least one valid member DID is required" }, 400);
 
   try {
-    const agent = await getAuthenticatedAgent(c.env);
-    const repoDid = agent.session?.did ?? c.env.FEEDGEN_PUBLISHER_DID;
+    const repoDid = actorDid;
     const nowIso = new Date().toISOString();
 
     const listRes = await agent.com.atproto.repo.createRecord({
@@ -1101,6 +1142,226 @@ route.post("/bluesky/starter-packs", async (c) => {
   } catch (err) {
     console.error("[create-starter-pack]", err);
     return c.json({ error: "Failed to create starter pack", message: err instanceof Error ? err.message : String(err) }, 500);
+  }
+});
+
+// ─── VIP / Never-Unfollow Whitelist ───────────────────────────────────────────
+route.get("/audience/whitelist", async (c) => {
+  const auth = getAuthContext(c);
+  try {
+    const rows = await c.env.DB.prepare(
+      `SELECT id, did, handle, reason, created_at FROM auto_unfollow_whitelist WHERE tenant_id = ? ORDER BY created_at DESC`,
+    )
+      .bind(auth.tenantId)
+      .all<{ id: number; did: string; handle: string; reason: string; created_at: string }>();
+    return c.json({ ok: true, items: rows.results ?? [] });
+  } catch {
+    return c.json({ ok: true, items: [] });
+  }
+});
+
+route.post("/audience/whitelist", async (c) => {
+  const auth = getAuthContext(c);
+  if (!hasScope(auth, "audience:write")) {
+    return c.json({ error: "Forbidden", message: "audience:write scope required" }, 403);
+  }
+  let body: { actor?: string; did?: string; handle?: string; reason?: string } = {};
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ error: "Invalid JSON body" }, 400);
+  }
+
+  let did = body.did?.trim() || "";
+  let handle = body.handle?.trim().replace(/^@/, "") || "";
+  const actor = (body.actor ?? "").trim().replace(/^@/, "");
+  if (!did && actor) {
+    if (actor.startsWith("did:")) {
+      did = actor;
+    } else {
+      handle = actor;
+      try {
+        const res = await getPublicAgent().resolveHandle({ handle: actor });
+        did = res.data.did;
+      } catch {
+        return c.json({ error: `Could not resolve Bluesky handle "@${actor}"` }, 404);
+      }
+    }
+  }
+  if (!did.startsWith("did:")) {
+    return c.json({ error: "Valid Bluesky handle or did:plc:... required" }, 400);
+  }
+
+  await c.env.DB.prepare(
+    `CREATE TABLE IF NOT EXISTS auto_unfollow_whitelist (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      tenant_id TEXT NOT NULL DEFAULT 'default',
+      did TEXT NOT NULL,
+      handle TEXT NOT NULL DEFAULT '',
+      reason TEXT NOT NULL DEFAULT 'vip',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(tenant_id, did)
+    )`,
+  ).run().catch(() => {});
+
+  await c.env.DB.prepare(
+    `INSERT INTO auto_unfollow_whitelist (tenant_id, did, handle, reason)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(tenant_id, did) DO UPDATE SET handle = excluded.handle, reason = excluded.reason`,
+  )
+    .bind(auth.tenantId, did, handle || did, (body.reason ?? "vip").slice(0, 80))
+    .run();
+
+  return c.json({ ok: true, did, handle: handle || did }, 201);
+});
+
+route.delete("/audience/whitelist/:did", async (c) => {
+  const auth = getAuthContext(c);
+  if (!hasScope(auth, "audience:write")) {
+    return c.json({ error: "Forbidden", message: "audience:write scope required" }, 403);
+  }
+  const did = decodeURIComponent(c.req.param("did"));
+  await c.env.DB.prepare("DELETE FROM auto_unfollow_whitelist WHERE tenant_id = ? AND did = ?")
+    .bind(auth.tenantId, did)
+    .run()
+    .catch(() => {});
+  return c.json({ ok: true });
+});
+
+// ─── Feed Author Miner — Harvest active top authors from custom feeds ─────────
+route.post("/audience/mine-feed-authors", async (c) => {
+  const auth = getAuthContext(c);
+  if (!hasScope(auth, "audience:write")) {
+    return c.json({ error: "Forbidden", message: "audience:write scope required" }, 403);
+  }
+  let body: { feedId?: number; queueToFollow?: boolean; limit?: number } = {};
+  try {
+    body = await c.req.json();
+  } catch {
+    return c.json({ error: "Invalid JSON body" }, 400);
+  }
+  const feedId = Number(body.feedId);
+  if (!Number.isFinite(feedId) || feedId <= 0) {
+    return c.json({ error: "Valid feedId is required" }, 400);
+  }
+  const limit = Math.min(Math.max(Number(body.limit ?? 20), 1), 25);
+
+  const feedRow = await c.env.DB.prepare("SELECT record_name FROM feeds WHERE id = ?")
+    .bind(feedId)
+    .first<{ record_name: string }>();
+  if (!feedRow) return c.json({ error: "Feed not found" }, 404);
+
+  const since7d = new Date(Date.now() - 7 * 86_400_000).toISOString();
+  const authorsRes = await c.env.DB.prepare(
+    `SELECT p.author AS did, COUNT(*) AS post_count, SUM(p.likes + p.reposts) AS eng, COALESCE(MAX(a.score), 0) AS score
+     FROM post_tags pt
+     JOIN indexed_posts p ON p.uri = pt.uri
+     LEFT JOIN author_scores a ON a.did = p.author
+     WHERE pt.tag = ? AND pt.indexed_at >= ?
+     GROUP BY p.author
+     ORDER BY eng DESC, score DESC, post_count DESC
+     LIMIT ?`,
+  )
+    .bind(feedRow.record_name, since7d, limit)
+    .all<{ did: string; post_count: number; eng: number; score: number }>();
+
+  const candidateDids = (authorsRes.results ?? [])
+    .map((r) => r.did)
+    .filter((d) => d.startsWith("did:"));
+
+  if (candidateDids.length === 0) {
+    return c.json({ ok: true, authors: [], enqueued: 0, skipped: 0 });
+  }
+
+  const agent = await getAgentForTenant(c.env, auth.tenantId);
+  const profRes = await agent.getProfiles({ actors: candidateDids });
+  const statMap = new Map((authorsRes.results ?? []).map((r) => [r.did, r]));
+
+  const authors = profRes.data.profiles
+    .filter((p) => p.did !== agent.session?.did && !p.viewer?.following)
+    .map((p) => {
+      const s = statMap.get(p.did);
+      return {
+        did: p.did,
+        handle: p.handle,
+        displayName: p.displayName ?? null,
+        avatar: p.avatar ?? null,
+        followersCount: p.followersCount ?? 0,
+        followsCount: p.followsCount ?? 0,
+        feedPosts7d: s?.post_count ?? 0,
+        feedEngagement7d: s?.eng ?? 0,
+        authorScore: s?.score ?? 0,
+      };
+    });
+
+  let enqueued = 0;
+  let skipped = 0;
+  if (body.queueToFollow && authors.length > 0) {
+    const qRes = await enqueueFollowItems(
+      c.env,
+      authors.map((a) => ({
+        did: a.did,
+        handle: a.handle,
+        followersCount: a.followersCount,
+        market: `feed:${feedRow.record_name}`,
+      })),
+    );
+    enqueued = qRes.enqueued;
+    skipped = qRes.skipped;
+  }
+
+  return c.json({ ok: true, feedRecordName: feedRow.record_name, authors, enqueued, skipped });
+});
+
+// ─── Starter Pack Overlap / Diff Explorer ─────────────────────────────────────
+route.get("/bluesky/starter-pack-overlap", async (c) => {
+  const uriA = (c.req.query("uriA") ?? "").trim();
+  const uriB = (c.req.query("uriB") ?? "").trim();
+  if (!uriA.startsWith("at://") || !uriB.startsWith("at://")) {
+    return c.json({ error: "Both uriA and uriB at:// URIs are required" }, 400);
+  }
+
+  const agent = getPublicAgent();
+  const resolveMembers = async (uri: string) => {
+    let listUri = uri;
+    if (uri.includes("/app.bsky.graph.starterpack/")) {
+      const sp = await agent.app.bsky.graph.getStarterPack({ starterPack: uri });
+      listUri = sp.data.starterPack.list?.uri ?? uri;
+    }
+    const listRes = await agent.app.bsky.graph.getList({ list: listUri, limit: 100 });
+    return {
+      name: listRes.data.list.name,
+      members: listRes.data.items.map((i) => ({
+        did: i.subject.did,
+        handle: i.subject.handle,
+        displayName: i.subject.displayName ?? null,
+        avatar: i.subject.avatar ?? null,
+      })),
+    };
+  };
+
+  try {
+    const [a, b] = await Promise.all([resolveMembers(uriA), resolveMembers(uriB)]);
+    const mapA = new Map(a.members.map((m) => [m.did, m]));
+    const mapB = new Map(b.members.map((m) => [m.did, m]));
+
+    const shared = a.members.filter((m) => mapB.has(m.did));
+    const onlyInA = a.members.filter((m) => !mapB.has(m.did));
+    const onlyInB = b.members.filter((m) => !mapA.has(m.did));
+
+    return c.json({
+      ok: true,
+      packA: { name: a.name, count: a.members.length },
+      packB: { name: b.name, count: b.members.length },
+      shared,
+      onlyInA,
+      onlyInB,
+    });
+  } catch (err) {
+    return c.json(
+      { error: "Overlap check failed", message: err instanceof Error ? err.message : String(err) },
+      500,
+    );
   }
 });
 

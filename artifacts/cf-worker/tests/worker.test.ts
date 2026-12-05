@@ -7,12 +7,22 @@ import {
   MEDIA_FLAG_LINK,
   MEDIA_FLAG_QUOTE,
   MEDIA_FLAG_VIDEO,
+  compileRegexPatterns,
   evaluateFeedMatch,
   extractPostFeatures,
   parseFeedFilterConfig,
   type CompiledFeedRule,
 } from "../src/lib/feed-rules";
-import { requireAdminAuth } from "../src/middleware/auth";
+import { scoreFeedCandidates, type RankingCandidateRow } from "../src/lib/feed-ranking";
+import {
+  base64UrlEncode,
+  decryptSecret,
+  encryptSecret,
+  hashPasswordPBKDF2,
+  verifyPasswordPBKDF2,
+  verifyPkceS256,
+} from "../src/lib/crypto";
+import { requireAdminAuth, type AuthContext } from "../src/middleware/auth";
 import { handleJsonRpcMessage, MCP_TOOLS } from "../src/routes/mcp";
 import { dispatchCronTick } from "../src/cron";
 import type { Env } from "../src/index";
@@ -153,6 +163,10 @@ test("evaluateFeedMatch enforces allowlist, blocklist, exclusions, mediaOnly, an
     hasMedia: MEDIA_FLAG_IMAGES,
     hasAltText: 1,
     isReply: 0,
+    linkDomains: "github.com",
+    wordCount: 8,
+    hashtagCount: 1,
+    rootUri: null,
   };
 
   // Matches both keywords + alt text + lang + length
@@ -304,4 +318,170 @@ test("dispatchCronTick rotates cleanly between Jetstream even ticks and 4 odd jo
   assert.equal(slot3.slot, "maintenance");
 
   assert.ok(queryLog.some((q) => q.includes("cron_last_slot")));
+});
+
+test("V3 crypto helpers verify PBKDF2 passwords, AES-256-GCM secrets, and PKCE S256", async () => {
+  const hash = await hashPasswordPBKDF2("super-secure-pass-123");
+  assert.ok(hash.startsWith("pbkdf2_sha256:100000:"));
+  assert.equal(await verifyPasswordPBKDF2("super-secure-pass-123", hash), true);
+  assert.equal(await verifyPasswordPBKDF2("wrong-password", hash), false);
+
+  const cipher = await encryptSecret("abcd-1234-efgh-5678", "seed-secret-key");
+  assert.ok(cipher.startsWith("gcm1:"));
+  assert.equal(await decryptSecret(cipher, "seed-secret-key"), "abcd-1234-efgh-5678");
+
+  const verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
+  const challenge = base64UrlEncode(new Uint8Array(digest));
+  assert.equal(await verifyPkceS256(verifier, challenge), true);
+  assert.equal(await verifyPkceS256("tampered", challenge), false);
+});
+
+test("V3 evaluateFeedMatch enforces domain filters, regex patterns, hashtag cap, and minWords", () => {
+  const rule: CompiledFeedRule = {
+    feedId: 9,
+    recordName: "systems-papers",
+    includeKeywords: [],
+    excludeKeywords: [],
+    compiledRegexes: compileRegexPatterns(["^release\\s+v\\d+"]),
+    allowedAuthorsSet: new Set(),
+    blockedAuthorsSet: new Set(),
+    config: {
+      ...DEFAULT_FEED_FILTER_CONFIG,
+      includeDomains: ["arxiv.org", "github.com"],
+      excludeDomains: ["spam.example"],
+      maxHashtags: 3,
+      minWords: 5,
+      minChars: 20,
+    },
+  };
+
+  const passFeatures = extractPostFeatures({
+    text: "Release v2 of our distributed index engine on GitHub",
+    langs: ["en"],
+    embed: { $type: "app.bsky.embed.external", external: { uri: "https://github.com/nyainda/Bluesky-Feed-Master" } },
+  });
+  assert.equal(
+    evaluateFeedMatch("release v2 of our distributed index engine on github", 54, "did:plc:dev", passFeatures, rule),
+    true,
+  );
+
+  // Blocked hashtag spam (>3 hashtags)
+  const spamFeatures = extractPostFeatures({
+    text: "Release v2 now #ai #ml #tech #crypto #spam check this out",
+    langs: ["en"],
+    embed: { $type: "app.bsky.embed.external", external: { uri: "https://github.com/org/repo" } },
+  });
+  assert.equal(
+    evaluateFeedMatch("release v2 now #ai #ml #tech #crypto #spam check this out", 57, "did:plc:dev", spamFeatures, rule),
+    false,
+  );
+
+  // Domain mismatch
+  const wrongDomain = extractPostFeatures({
+    text: "Release v2 now on some random site with cool notes",
+    langs: ["en"],
+    embed: { $type: "app.bsky.embed.external", external: { uri: "https://randomsite.org/post" } },
+  });
+  assert.equal(
+    evaluateFeedMatch("release v2 now on some random site with cool notes", 50, "did:plc:dev", wrongDomain, rule),
+    false,
+  );
+});
+
+test("V3 scoreFeedCandidates applies gravity, discussion boost, near-dup suppression, and author cap", () => {
+  const now = new Date().toISOString();
+  const rows: RankingCandidateRow[] = [
+    {
+      uri: "at://did:plc:a/app.bsky.feed.post/1",
+      author: "did:plc:a",
+      text: "Deep dive on distributed worker consensus and indexing latency",
+      indexed_at: now,
+      likes: 40,
+      reposts: 12,
+      replies: 18,
+      quotes: 6,
+      has_media: 1,
+      has_alt_text: 1,
+      hashtag_count: 1,
+      author_score: 50,
+    },
+    {
+      uri: "at://did:plc:a/app.bsky.feed.post/2",
+      author: "did:plc:a",
+      text: "Another quick follow-up note from the same author on indexing",
+      indexed_at: now,
+      likes: 15,
+      reposts: 2,
+      replies: 1,
+      quotes: 0,
+      has_media: 0,
+      has_alt_text: 0,
+      hashtag_count: 0,
+      author_score: 50,
+    },
+    {
+      uri: "at://did:plc:b/app.bsky.feed.post/3",
+      author: "did:plc:b",
+      text: "Deep dive on distributed worker consensus and indexing latency",
+      indexed_at: now,
+      likes: 5,
+      reposts: 0,
+      replies: 0,
+      quotes: 0,
+      has_media: 0,
+      has_alt_text: 0,
+      hashtag_count: 0,
+      author_score: 10,
+    },
+  ];
+
+  const ranked = scoreFeedCandidates(
+    rows,
+    "discussion",
+    { ...DEFAULT_FEED_FILTER_CONFIG, maxPostsPerAuthor: 1 },
+    new Map(),
+  );
+
+  // Author did:plc:a capped to 1 post! Near-dup post from did:plc:b still scored cleanly without duplicate crash.
+  const authorACount = ranked.filter((r) => r.post.author === "did:plc:a").length;
+  assert.equal(authorACount, 1);
+  assert.equal(ranked[0].post.uri, "at://did:plc:a/app.bsky.feed.post/1");
+  assert.ok(typeof ranked[0].breakdown.reasonSummary === "string");
+});
+
+test("V3 MCP handler enforces scoped permissions per tenant token", async () => {
+  const env = makeEnv();
+  const readOnlyAuth: AuthContext = {
+    authenticated: true,
+    tenantId: "tenant-123",
+    slug: "reader",
+    role: "member",
+    plan: "free",
+    displayName: "Read Only Reader",
+    authMethod: "api_token",
+    scopes: ["mcp:use", "feeds:read"],
+  };
+
+  const whoamiRes = (await handleJsonRpcMessage(
+    env,
+    { jsonrpc: "2.0", id: 10, method: "tools/call", params: { name: "whoami", arguments: {} } },
+    readOnlyAuth,
+  )) as { result: { isError: boolean; content: Array<{ text: string }> } };
+  assert.equal(whoamiRes.result.isError, false);
+  const whoamiData = JSON.parse(whoamiRes.result.content[0].text);
+  assert.equal(whoamiData.tenantId, "tenant-123");
+
+  const deniedWrite = (await handleJsonRpcMessage(
+    env,
+    {
+      jsonrpc: "2.0",
+      id: 11,
+      method: "tools/call",
+      params: { name: "create_feed", arguments: { record_name: "test", display_name: "Test" } },
+    },
+    readOnlyAuth,
+  )) as { result: { isError: boolean; content: Array<{ text: string }> } };
+  assert.equal(deniedWrite.result.isError, true);
+  assert.ok(deniedWrite.result.content[0].text.includes("feeds:write"));
 });

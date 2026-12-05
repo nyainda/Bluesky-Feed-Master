@@ -21,9 +21,11 @@ app.post("/follow-settings", async (c) => {
       intervalDays?: number;
       cap?: number;
       markets?: string[];
+      customKeywords?: string[];
       minFollowers?: number;
       maxFollowers?: number;
       minPosts?: number;
+      minFollowRatio?: number;
       followbackDays?: number;
       targetFollowCount?: number;
     }>();

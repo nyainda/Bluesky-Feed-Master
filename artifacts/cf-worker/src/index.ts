@@ -12,7 +12,10 @@ import cronSettingsRoute from "./routes/cron-settings";
 import syndicationRoute from "./routes/syndication";
 import followSettingsRoute from "./routes/follow-settings";
 import mcpRoute from "./routes/mcp";
-import { requireAdminAuth } from "./middleware/auth";
+import authRoute from "./routes/auth";
+import oauthRoute from "./routes/oauth";
+import exploreRoute from "./routes/explore";
+import { requireAdminAuth, type HonoAppEnv } from "./middleware/auth";
 import { getAuthenticatedAgent, getPublicAgent } from "./lib/bsky-session";
 import { refreshFeedStatsCache, runPostTagsBackfill } from "./lib/d1-metrics";
 import { dispatchCronTick } from "./cron";
@@ -31,9 +34,10 @@ export interface Env {
   BLUESKY_HANDLE: string;
   BLUESKY_APP_PASSWORD: string;
   ADMIN_API_KEY?: string;
+  TOKEN_ENCRYPTION_KEY?: string;
 }
 
-const app = new Hono<{ Bindings: Env }>();
+const app = new Hono<HonoAppEnv>();
 
 app.use(
   "*",
@@ -45,17 +49,30 @@ app.use(
   }),
 );
 
-// Guard administrative & workspace routes when ADMIN_API_KEY secret is configured
+// Guard administrative & workspace routes when ADMIN_API_KEY secret or multi-tenant accounts are configured
 app.use("/api/*", requireAdminAuth);
 app.use("/mcp", requireAdminAuth);
 
-app.get("/api/healthz", (c) => c.json({ status: "ok", runtime: "cloudflare-workers", version: "2.0.0" }));
+app.get("/api/healthz", (c) => c.json({ status: "ok", runtime: "cloudflare-workers", version: "3.0.0" }));
 
-app.get("/api/auth/status", (c) =>
-  c.json({
-    authRequired: Boolean(c.env.ADMIN_API_KEY?.trim()),
-  }),
-);
+app.get("/api/auth/status", async (c) => {
+  let multiTenantUsers = 0;
+  try {
+    const row = await c.env.DB.prepare(
+      "SELECT COUNT(*) AS cnt FROM tenants WHERE password_hash IS NOT NULL",
+    ).first<{ cnt: number }>();
+    multiTenantUsers = Number(row?.cnt ?? 0);
+  } catch {
+    // tenants table not migrated yet
+  }
+  const adminKeyConfigured = Boolean(c.env.ADMIN_API_KEY?.trim());
+  return c.json({
+    authRequired: adminKeyConfigured || multiTenantUsers > 0,
+    adminKeyConfigured,
+    multiTenant: true,
+    registeredUsers: multiTenantUsers,
+  });
+});
 
 app.post("/api/auth/verify", (c) =>
   c.json({
@@ -93,16 +110,25 @@ app.post("/api/admin/migrate", async (c) => {
     await db.prepare("CREATE INDEX IF NOT EXISTS idx_feed_ranked_posts_feed_rank ON feed_ranked_posts (feed_id, rank)").run();
     await db.prepare("CREATE INDEX IF NOT EXISTS idx_feed_ranked_posts_post_uri ON feed_ranked_posts (post_uri)").run();
 
-    // V2 optimization & rule-engine columns, normalized post_tags, stats cache, interactions & D1 budget telemetry
+    // V2 & V3 optimization, multi-tenancy, OAuth 2.1, scoped MCP tokens & rule-engine columns
     const alterStatements = [
       "ALTER TABLE feeds ADD COLUMN avatar_url TEXT",
       "ALTER TABLE feeds ADD COLUMN ranking_mode TEXT NOT NULL DEFAULT 'balanced'",
       "ALTER TABLE feeds ADD COLUMN filter_config_json TEXT NOT NULL DEFAULT '{}'",
+      "ALTER TABLE feeds ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'default'",
       "ALTER TABLE keywords ADD COLUMN kind TEXT NOT NULL DEFAULT 'include'",
       "ALTER TABLE indexed_posts ADD COLUMN langs TEXT NOT NULL DEFAULT ''",
       "ALTER TABLE indexed_posts ADD COLUMN has_media INTEGER NOT NULL DEFAULT 0",
       "ALTER TABLE indexed_posts ADD COLUMN has_alt_text INTEGER NOT NULL DEFAULT 0",
       "ALTER TABLE indexed_posts ADD COLUMN is_reply INTEGER NOT NULL DEFAULT 0",
+      "ALTER TABLE indexed_posts ADD COLUMN link_domains TEXT NOT NULL DEFAULT ''",
+      "ALTER TABLE indexed_posts ADD COLUMN word_count INTEGER NOT NULL DEFAULT 0",
+      "ALTER TABLE indexed_posts ADD COLUMN hashtag_count INTEGER NOT NULL DEFAULT 0",
+      "ALTER TABLE indexed_posts ADD COLUMN root_uri TEXT",
+      "ALTER TABLE feed_ranked_posts ADD COLUMN author_did TEXT NOT NULL DEFAULT ''",
+      "ALTER TABLE feed_ranked_posts ADD COLUMN score_breakdown_json TEXT",
+      "ALTER TABLE scheduled_posts ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'default'",
+      "ALTER TABLE syndication_platforms ADD COLUMN tenant_id TEXT NOT NULL DEFAULT 'default'",
     ];
     for (const stmt of alterStatements) {
       try {
@@ -126,10 +152,27 @@ app.post("/api/admin/migrate", async (c) => {
     await db.prepare("CREATE INDEX IF NOT EXISTS idx_feed_interactions_item ON feed_interactions(item_uri)").run();
     await db.prepare("CREATE TABLE IF NOT EXISTS d1_budget_daily (day TEXT PRIMARY KEY, rows_read INTEGER NOT NULL DEFAULT 0, rows_written INTEGER NOT NULL DEFAULT 0, queries INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT (datetime('now')))").run();
 
+    // V3 Multi-Tenant Auth, Scoped MCP API Tokens, OAuth 2.1 & VIP Whitelist tables
+    await db.prepare("CREATE TABLE IF NOT EXISTS tenants (id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, email TEXT UNIQUE, display_name TEXT NOT NULL DEFAULT 'Workspace Owner', password_hash TEXT, bsky_handle TEXT, bsky_did TEXT, bsky_app_password_enc TEXT, role TEXT NOT NULL DEFAULT 'user', plan TEXT NOT NULL DEFAULT 'free', created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now')))").run();
+    await db.prepare("INSERT OR IGNORE INTO tenants (id, slug, email, display_name, bsky_handle, bsky_did, role, plan) VALUES ('default', 'owner', 'owner@feedforge.local', 'Workspace Owner', ?, ?, 'owner', 'pro')").bind(c.env.BLUESKY_HANDLE || null, c.env.FEEDGEN_PUBLISHER_DID || null).run();
+    await db.prepare("CREATE TABLE IF NOT EXISTS user_sessions (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE, token_hash TEXT NOT NULL UNIQUE, expires_at TEXT NOT NULL, user_agent TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')))").run();
+    await db.prepare("CREATE INDEX IF NOT EXISTS idx_user_sessions_expires ON user_sessions(expires_at)").run();
+    await db.prepare("CREATE TABLE IF NOT EXISTS api_tokens (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE, name TEXT NOT NULL, token_prefix TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, scopes_json TEXT NOT NULL DEFAULT '[\"feeds:read\",\"mcp:use\"]', last_used_at TEXT, expires_at TEXT, revoked_at TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')))").run();
+    await db.prepare("CREATE INDEX IF NOT EXISTS idx_api_tokens_tenant ON api_tokens(tenant_id, created_at DESC)").run();
+    await db.prepare("CREATE TABLE IF NOT EXISTS oauth_clients (client_id TEXT PRIMARY KEY, client_name TEXT NOT NULL, redirect_uris_json TEXT NOT NULL, grant_types_json TEXT NOT NULL DEFAULT '[\"authorization_code\",\"refresh_token\"]', token_endpoint_auth_method TEXT NOT NULL DEFAULT 'none', created_at TEXT NOT NULL DEFAULT (datetime('now')))").run();
+    await db.prepare("CREATE TABLE IF NOT EXISTS oauth_codes (code_hash TEXT PRIMARY KEY, client_id TEXT NOT NULL, tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE, redirect_uri TEXT NOT NULL, scope TEXT NOT NULL DEFAULT 'feeds:read feeds:write mcp:use', resource TEXT, code_challenge TEXT NOT NULL, code_challenge_method TEXT NOT NULL DEFAULT 'S256', expires_at TEXT NOT NULL, consumed_at TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')))").run();
+    await db.prepare("CREATE TABLE IF NOT EXISTS auto_unfollow_whitelist (id INTEGER PRIMARY KEY AUTOINCREMENT, tenant_id TEXT NOT NULL DEFAULT 'default', did TEXT NOT NULL, handle TEXT NOT NULL DEFAULT '', reason TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT (datetime('now')), UNIQUE(tenant_id, did))").run();
+    await db.prepare("CREATE INDEX IF NOT EXISTS idx_feeds_tenant ON feeds(tenant_id, is_active)").run();
+    await db.prepare("CREATE INDEX IF NOT EXISTS idx_scheduled_posts_tenant ON scheduled_posts(tenant_id, scheduled_at)").run();
+
+    // Heal any SQLite DQS literal column strings written before V2 migration was applied
+    await db.prepare("UPDATE feeds SET ranking_mode = 'balanced' WHERE ranking_mode = 'ranking_mode' OR ranking_mode IS NULL OR ranking_mode = ''").run();
+    await db.prepare("UPDATE feeds SET filter_config_json = '{}' WHERE filter_config_json = 'filter_config_json' OR filter_config_json IS NULL OR filter_config_json = ''").run();
+
     const backfill = await runPostTagsBackfill(c.env, 500);
     await refreshFeedStatsCache(c.env);
 
-    return c.json({ ok: true, message: "Migration V2 applied successfully", backfill });
+    return c.json({ ok: true, message: "Migration V3 applied successfully", backfill });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return c.json({ ok: false, error: message }, 500);
@@ -495,8 +538,11 @@ app.route("/api", notificationsRoute);
 app.route("/api", cronSettingsRoute);
 app.route("/api", syndicationRoute);
 app.route("/api", followSettingsRoute);
+app.route("/api", authRoute);
+app.route("/api", exploreRoute);
 app.route("/", xrpcRoute);
 app.route("/", mcpRoute);
+app.route("/", oauthRoute);
 
 // ── Cron health endpoint ──────────────────────────────────────────────────────
 // Exposes last cron tick time and scan-in-progress state so the dashboard can

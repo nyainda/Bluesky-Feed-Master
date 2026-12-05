@@ -175,8 +175,8 @@ export async function runIndexer(
       writeStmts.push(
         env.DB.prepare(
           `INSERT INTO indexed_posts
-             (uri, cid, author, text, algo_tags, indexed_at, likes, reposts, replies, quotes, langs, has_media, has_alt_text, is_reply, engagement_synced_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             (uri, cid, author, text, algo_tags, indexed_at, likes, reposts, replies, quotes, langs, has_media, has_alt_text, is_reply, link_domains, word_count, hashtag_count, root_uri, engagement_synced_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(uri) DO UPDATE SET
              likes = MAX(likes, excluded.likes),
              reposts = MAX(reposts, excluded.reposts),
@@ -198,6 +198,10 @@ export async function runIndexer(
           features.hasMedia,
           features.hasAltText,
           features.isReply,
+          features.linkDomains,
+          features.wordCount,
+          features.hashtagCount,
+          features.rootUri,
           nowIso,
         ),
       );

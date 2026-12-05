@@ -896,7 +896,7 @@ paths:
     get:
       operationId: getAuthStatus
       tags: [health]
-      summary: Check whether ADMIN_API_KEY protection is enabled
+      summary: Check authentication mode and multi-tenant registration status
       responses:
         "200":
           description: Auth status
@@ -907,6 +907,12 @@ paths:
                 properties:
                   authRequired:
                     type: boolean
+                  adminKeyConfigured:
+                    type: boolean
+                  multiTenant:
+                    type: boolean
+                  registeredUsers:
+                    type: integer
                 required: [authRequired]
 
   /mcp/info:
@@ -1021,6 +1027,414 @@ paths:
                     items:
                       type: object
 
+  /feeds/{id}/simulate:
+    post:
+      operationId: simulateFeed
+      tags: [feeds]
+      summary: Dry-run feed algorithm simulator without writing to D1
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SimulateFeedBody"
+      responses:
+        "200":
+          description: Simulated ranked feed posts with per-factor breakdown
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FeedExplainResponse"
+
+  /feeds/{id}/explain:
+    get:
+      operationId: explainFeedRankings
+      tags: [feeds]
+      summary: Inspect persisted per-factor ranking breakdown for top posts in a feed
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Explained ranked posts
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FeedExplainResponse"
+
+  /auth/session:
+    get:
+      operationId: getAuthSession
+      tags: [health]
+      summary: Get current multi-tenant session & scopes
+      responses:
+        "200":
+          description: Session info
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthSessionResponse"
+
+  /auth/login:
+    post:
+      operationId: loginAccount
+      tags: [health]
+      summary: Sign in with workspace email/slug + password OR Bluesky handle + App Password
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                identifier:
+                  type: string
+                password:
+                  type: string
+                bskyHandle:
+                  type: string
+                bskyAppPassword:
+                  type: string
+      responses:
+        "200":
+          description: Authenticated session
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthLoginResponse"
+
+  /auth/register:
+    post:
+      operationId: registerAccount
+      tags: [health]
+      summary: Create a new multi-tenant workspace account
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                email:
+                  type: string
+                password:
+                  type: string
+                displayName:
+                  type: string
+                slug:
+                  type: string
+                bskyHandle:
+                  type: string
+                bskyAppPassword:
+                  type: string
+              required: [email, password]
+      responses:
+        "201":
+          description: Registered tenant & session
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AuthLoginResponse"
+
+  /auth/logout:
+    post:
+      operationId: logoutSession
+      tags: [health]
+      summary: Revoke current bearer session
+      responses:
+        "200":
+          description: Logged out
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+
+  /auth/connect-bluesky:
+    post:
+      operationId: connectBlueskyAccount
+      tags: [health]
+      summary: Link or update encrypted Bluesky App Password for active tenant
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                bskyHandle:
+                  type: string
+                bskyAppPassword:
+                  type: string
+              required: [bskyHandle, bskyAppPassword]
+      responses:
+        "200":
+          description: Connected account info
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  bskyHandle:
+                    type: string
+                  bskyDid:
+                    type: ["string", "null"]
+
+  /auth/tokens:
+    get:
+      operationId: listApiTokens
+      tags: [health]
+      summary: List scoped API & MCP tokens for the active tenant
+      responses:
+        "200":
+          description: Token list
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tokens:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/ApiTokenInfo"
+    post:
+      operationId: createApiToken
+      tags: [health]
+      summary: Mint a new scoped API / MCP bearer token
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                scopes:
+                  type: array
+                  items:
+                    type: string
+                expiresInDays:
+                  type: integer
+      responses:
+        "201":
+          description: Created token (secret shown once)
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreateApiTokenResponse"
+
+  /auth/tokens/{id}:
+    delete:
+      operationId: revokeApiToken
+      tags: [health]
+      summary: Revoke an API / MCP token by ID
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Revoked
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+
+  /audience/whitelist:
+    get:
+      operationId: listAudienceWhitelist
+      tags: [stats]
+      summary: List VIP accounts protected from auto-unfollow
+      responses:
+        "200":
+          description: Whitelist entries
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  items:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/WhitelistEntry"
+    post:
+      operationId: addAudienceWhitelist
+      tags: [stats]
+      summary: Protect a Bluesky handle or DID from unfollow automation
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                actor:
+                  type: string
+                did:
+                  type: string
+                handle:
+                  type: string
+                reason:
+                  type: string
+      responses:
+        "201":
+          description: Added to VIP whitelist
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  did:
+                    type: string
+                  handle:
+                    type: string
+
+  /audience/whitelist/{did}:
+    delete:
+      operationId: removeAudienceWhitelist
+      tags: [stats]
+      summary: Remove an account from the VIP whitelist
+      parameters:
+        - name: did
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Removed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+
+  /audience/mine-feed-authors:
+    post:
+      operationId: mineFeedAuthors
+      tags: [stats]
+      summary: Discover top engaging authors inside one of your feeds
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                feedId:
+                  type: integer
+                queueToFollow:
+                  type: boolean
+                limit:
+                  type: integer
+              required: [feedId]
+      responses:
+        "200":
+          description: Top non-followed authors in feed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ok:
+                    type: boolean
+                  feedRecordName:
+                    type: string
+                  authors:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/MinedAuthor"
+                  enqueued:
+                    type: integer
+                  skipped:
+                    type: integer
+
+  /bluesky/starter-pack-overlap:
+    get:
+      operationId: getStarterPackOverlap
+      tags: [stats]
+      summary: Compare shared vs unique members across two Starter Packs or Lists
+      parameters:
+        - name: uriA
+          in: query
+          required: true
+          schema:
+            type: string
+        - name: uriB
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Starter pack diff
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StarterPackOverlapResponse"
+
+  /bluesky/trends:
+    get:
+      operationId: getBlueskyTrends
+      tags: [stats]
+      summary: Live Bluesky trending topics and popular feed generators
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Trends & popular feeds
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BlueskyTrendsResponse"
+
+  /bluesky/inspect-feed:
+    get:
+      operationId: inspectBlueskyFeed
+      tags: [stats]
+      summary: Inspect any public Bluesky feed and extract cloneable keyword ideas
+      parameters:
+        - name: uri
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Inspected Bluesky feed details
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InspectBlueskyFeedResponse"
+
 components:
   schemas:
     HealthStatus:
@@ -1045,6 +1459,18 @@ components:
           type: array
           items:
             type: string
+        regexPatterns:
+          type: array
+          items:
+            type: string
+        includeDomains:
+          type: array
+          items:
+            type: string
+        excludeDomains:
+          type: array
+          items:
+            type: string
         langs:
           type: array
           items:
@@ -1054,11 +1480,19 @@ components:
           enum: [all, images, video, links, alt_text]
         excludeReplies:
           type: boolean
+        threadsOnly:
+          type: boolean
         minChars:
+          type: integer
+        minWords:
+          type: integer
+        maxHashtags:
           type: integer
         minLikes:
           type: integer
         minAuthorScore:
+          type: integer
+        maxPostsPerAuthor:
           type: integer
         allowedAuthors:
           type: array
@@ -1072,6 +1506,27 @@ components:
           type: array
           items:
             type: string
+        pinnedPostUris:
+          type: array
+          items:
+            type: string
+        gravity:
+          type: number
+        weights:
+          type: object
+          properties:
+            likes:
+              type: number
+            reposts:
+              type: number
+            replies:
+              type: number
+            quotes:
+              type: number
+            author:
+              type: number
+            recency:
+              type: number
 
     Feed:
       type: object
@@ -1696,6 +2151,22 @@ components:
               type: string
             cid:
               type: string
+        externalCard:
+          type: object
+          properties:
+            uri:
+              type: string
+            title:
+              type: string
+            description:
+              type: string
+        threadgate:
+          type: string
+          enum: [everyone, mentioned, following, nobody, list]
+        threadgateListUri:
+          type: string
+        disableQuotes:
+          type: boolean
         images:
           type: array
           items:
@@ -2015,6 +2486,14 @@ components:
           type: string
         requiresApiKey:
           type: boolean
+        oauthDiscovery:
+          type: string
+        oauthProtectedResource:
+          type: string
+        scopesSupported:
+          type: array
+          items:
+            type: string
         tools:
           type: array
           items:
@@ -2028,3 +2507,313 @@ components:
                 type: object
         clientConfigExample:
           type: object
+
+    SimulateFeedBody:
+      type: object
+      properties:
+        rankingMode:
+          type: string
+        filterConfig:
+          $ref: "#/components/schemas/FeedFilterConfig"
+        limit:
+          type: integer
+
+    ExplainedPost:
+      type: object
+      properties:
+        rank:
+          type: integer
+        uri:
+          type: string
+        author:
+          type: string
+        text:
+          type: string
+        likes:
+          type: integer
+        reposts:
+          type: integer
+        replies:
+          type: integer
+        indexedAt:
+          type: string
+        finalScore:
+          type: number
+        qualityScore:
+          type: number
+        computedAt:
+          type: string
+        breakdown:
+          type: object
+
+    FeedExplainResponse:
+      type: object
+      properties:
+        ok:
+          type: boolean
+        feedId:
+          type: integer
+        mode:
+          type: string
+        rankingMode:
+          type: string
+        candidateCount:
+          type: integer
+        posts:
+          type: array
+          items:
+            $ref: "#/components/schemas/ExplainedPost"
+
+    TenantSummary:
+      type: object
+      properties:
+        id:
+          type: string
+        slug:
+          type: string
+        email:
+          type: ["string", "null"]
+        displayName:
+          type: string
+        role:
+          type: string
+        plan:
+          type: string
+        bskyHandle:
+          type: ["string", "null"]
+        bskyDid:
+          type: ["string", "null"]
+
+    AuthSessionResponse:
+      type: object
+      properties:
+        authenticated:
+          type: boolean
+        authRequired:
+          type: boolean
+        hasPasswordedUsers:
+          type: boolean
+        adminKeyConfigured:
+          type: boolean
+        tenant:
+          nullable: true
+          allOf:
+            - $ref: "#/components/schemas/TenantSummary"
+        scopes:
+          type: array
+          items:
+            type: string
+
+    AuthLoginResponse:
+      type: object
+      properties:
+        ok:
+          type: boolean
+        sessionToken:
+          type: string
+        expiresAt:
+          type: string
+        tenant:
+          $ref: "#/components/schemas/TenantSummary"
+
+    ApiTokenInfo:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        tokenPrefix:
+          type: string
+        scopes:
+          type: array
+          items:
+            type: string
+        lastUsedAt:
+          type: ["string", "null"]
+        expiresAt:
+          type: ["string", "null"]
+        revokedAt:
+          type: ["string", "null"]
+        createdAt:
+          type: string
+
+    CreateApiTokenResponse:
+      type: object
+      properties:
+        ok:
+          type: boolean
+        id:
+          type: string
+        name:
+          type: string
+        token:
+          type: string
+        tokenPrefix:
+          type: string
+        scopes:
+          type: array
+          items:
+            type: string
+        expiresAt:
+          type: ["string", "null"]
+
+    WhitelistEntry:
+      type: object
+      properties:
+        id:
+          type: integer
+        did:
+          type: string
+        handle:
+          type: string
+        reason:
+          type: string
+        created_at:
+          type: string
+
+    MinedAuthor:
+      type: object
+      properties:
+        did:
+          type: string
+        handle:
+          type: string
+        displayName:
+          type: ["string", "null"]
+        avatar:
+          type: ["string", "null"]
+        followersCount:
+          type: integer
+        followsCount:
+          type: integer
+        feedPosts7d:
+          type: integer
+        feedEngagement7d:
+          type: integer
+        authorScore:
+          type: number
+
+    StarterPackOverlapMember:
+      type: object
+      properties:
+        did:
+          type: string
+        handle:
+          type: string
+        displayName:
+          type: ["string", "null"]
+        avatar:
+          type: ["string", "null"]
+
+    StarterPackOverlapResponse:
+      type: object
+      properties:
+        ok:
+          type: boolean
+        packA:
+          type: object
+          properties:
+            name:
+              type: string
+            count:
+              type: integer
+        packB:
+          type: object
+          properties:
+            name:
+              type: string
+            count:
+              type: integer
+        shared:
+          type: array
+          items:
+            $ref: "#/components/schemas/StarterPackOverlapMember"
+        onlyInA:
+          type: array
+          items:
+            $ref: "#/components/schemas/StarterPackOverlapMember"
+        onlyInB:
+          type: array
+          items:
+            $ref: "#/components/schemas/StarterPackOverlapMember"
+
+    BlueskyTrendsResponse:
+      type: object
+      properties:
+        ok:
+          type: boolean
+        topics:
+          type: array
+          items:
+            type: object
+            properties:
+              topic:
+                type: string
+              description:
+                type: string
+              link:
+                type: string
+        popularFeeds:
+          type: array
+          items:
+            type: object
+            properties:
+              uri:
+                type: string
+              cid:
+                type: string
+              displayName:
+                type: string
+              description:
+                type: ["string", "null"]
+              avatar:
+                type: ["string", "null"]
+              likeCount:
+                type: integer
+              creatorHandle:
+                type: string
+              creatorDid:
+                type: string
+
+    InspectBlueskyFeedResponse:
+      type: object
+      properties:
+        ok:
+          type: boolean
+        feed:
+          type: object
+          properties:
+            uri:
+              type: string
+            displayName:
+              type: string
+            description:
+              type: ["string", "null"]
+            likeCount:
+              type: integer
+            creatorHandle:
+              type: string
+        suggestedKeywords:
+          type: array
+          items:
+            type: string
+        posts:
+          type: array
+          items:
+            type: object
+            properties:
+              uri:
+                type: string
+              authorHandle:
+                type: string
+              authorDid:
+                type: string
+              text:
+                type: string
+              likes:
+                type: integer
+              reposts:
+                type: integer
+              replies:
+                type: integer

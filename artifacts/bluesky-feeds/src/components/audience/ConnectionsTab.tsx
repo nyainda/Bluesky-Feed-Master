@@ -19,6 +19,7 @@ import {
   Play,
   RefreshCw,
   RotateCcw,
+  Shield,
   Square,
   Trash2,
   UserMinus,
@@ -101,6 +102,19 @@ export default function ConnectionsTab() {
       else next.add(did);
       return next;
     });
+  }
+
+  async function protectVip(did: string, handle: string) {
+    try {
+      await apiJson("/api/audience/whitelist", {
+        method: "POST",
+        body: JSON.stringify({ did, handle, reason: "vip-connections" }),
+      });
+      toast.success(`Protected @${handle} on VIP Never-Unfollow Whitelist`);
+      queryClient.invalidateQueries({ queryKey: ["/api/audience/whitelist"] });
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to whitelist VIP");
+    }
   }
 
   function selectAllVisible() {
@@ -376,6 +390,16 @@ export default function ConnectionsTab() {
                       <Badge variant="outline" className="font-mono text-[10px]">
                         {formatCompact(u.followersCount)} flw
                       </Badge>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="h-7 w-7 text-muted-foreground hover:text-emerald-500"
+                        title="Protect on VIP Never-Unfollow Whitelist"
+                        onClick={() => protectVip(u.did, u.handle)}
+                      >
+                        <Shield className="h-3.5 w-3.5" />
+                      </Button>
                       <a
                         href={`https://bsky.app/profile/${u.handle}`}
                         target="_blank"

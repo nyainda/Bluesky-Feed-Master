@@ -30,18 +30,37 @@ export const FeedFilterConfigMediaOnly = {
   alt_text: 'alt_text',
 } as const;
 
+export type FeedFilterConfigWeights = {
+  likes?: number;
+  reposts?: number;
+  replies?: number;
+  quotes?: number;
+  author?: number;
+  recency?: number;
+};
+
 export interface FeedFilterConfig {
   matchMode?: FeedFilterConfigMatchMode;
   excludeKeywords?: string[];
+  regexPatterns?: string[];
+  includeDomains?: string[];
+  excludeDomains?: string[];
   langs?: string[];
   mediaOnly?: FeedFilterConfigMediaOnly;
   excludeReplies?: boolean;
+  threadsOnly?: boolean;
   minChars?: number;
+  minWords?: number;
+  maxHashtags?: number;
   minLikes?: number;
   minAuthorScore?: number;
+  maxPostsPerAuthor?: number;
   allowedAuthors?: string[];
   blockedAuthors?: string[];
   sourceLists?: string[];
+  pinnedPostUris?: string[];
+  gravity?: number;
+  weights?: FeedFilterConfigWeights;
 }
 
 export interface Feed {
@@ -337,6 +356,23 @@ export type ComposeBodyQuote = {
   cid?: string;
 };
 
+export type ComposeBodyExternalCard = {
+  uri?: string;
+  title?: string;
+  description?: string;
+};
+
+export type ComposeBodyThreadgate = typeof ComposeBodyThreadgate[keyof typeof ComposeBodyThreadgate];
+
+
+export const ComposeBodyThreadgate = {
+  everyone: 'everyone',
+  mentioned: 'mentioned',
+  following: 'following',
+  nobody: 'nobody',
+  list: 'list',
+} as const;
+
 export type ComposeBodyImagesItem = {
   dataBase64?: string;
   mimeType?: string;
@@ -350,6 +386,10 @@ export interface ComposeBody {
   isThread?: boolean;
   langs?: string[];
   quote?: ComposeBodyQuote;
+  externalCard?: ComposeBodyExternalCard;
+  threadgate?: ComposeBodyThreadgate;
+  threadgateListUri?: string;
+  disableQuotes?: boolean;
   images?: ComposeBodyImagesItem[];
 }
 
@@ -526,8 +566,199 @@ export interface McpInfo {
   transport?: string;
   endpoint?: string;
   requiresApiKey?: boolean;
+  oauthDiscovery?: string;
+  oauthProtectedResource?: string;
+  scopesSupported?: string[];
   tools?: McpInfoToolsItem[];
   clientConfigExample?: McpInfoClientConfigExample;
+}
+
+export interface SimulateFeedBody {
+  rankingMode?: string;
+  filterConfig?: FeedFilterConfig;
+  limit?: number;
+}
+
+export type ExplainedPostBreakdown = { [key: string]: unknown };
+
+export interface ExplainedPost {
+  rank?: number;
+  uri?: string;
+  author?: string;
+  text?: string;
+  likes?: number;
+  reposts?: number;
+  replies?: number;
+  indexedAt?: string;
+  finalScore?: number;
+  qualityScore?: number;
+  computedAt?: string;
+  breakdown?: ExplainedPostBreakdown;
+}
+
+export interface FeedExplainResponse {
+  ok?: boolean;
+  feedId?: number;
+  mode?: string;
+  rankingMode?: string;
+  candidateCount?: number;
+  posts?: ExplainedPost[];
+}
+
+export interface TenantSummary {
+  id?: string;
+  slug?: string;
+  /** @nullable */
+  email?: string | null;
+  displayName?: string;
+  role?: string;
+  plan?: string;
+  /** @nullable */
+  bskyHandle?: string | null;
+  /** @nullable */
+  bskyDid?: string | null;
+}
+
+export interface AuthSessionResponse {
+  authenticated?: boolean;
+  authRequired?: boolean;
+  hasPasswordedUsers?: boolean;
+  adminKeyConfigured?: boolean;
+  tenant?: TenantSummary | null;
+  scopes?: string[];
+}
+
+export interface AuthLoginResponse {
+  ok?: boolean;
+  sessionToken?: string;
+  expiresAt?: string;
+  tenant?: TenantSummary;
+}
+
+export interface ApiTokenInfo {
+  id?: string;
+  name?: string;
+  tokenPrefix?: string;
+  scopes?: string[];
+  /** @nullable */
+  lastUsedAt?: string | null;
+  /** @nullable */
+  expiresAt?: string | null;
+  /** @nullable */
+  revokedAt?: string | null;
+  createdAt?: string;
+}
+
+export interface CreateApiTokenResponse {
+  ok?: boolean;
+  id?: string;
+  name?: string;
+  token?: string;
+  tokenPrefix?: string;
+  scopes?: string[];
+  /** @nullable */
+  expiresAt?: string | null;
+}
+
+export interface WhitelistEntry {
+  id?: number;
+  did?: string;
+  handle?: string;
+  reason?: string;
+  created_at?: string;
+}
+
+export interface MinedAuthor {
+  did?: string;
+  handle?: string;
+  /** @nullable */
+  displayName?: string | null;
+  /** @nullable */
+  avatar?: string | null;
+  followersCount?: number;
+  followsCount?: number;
+  feedPosts7d?: number;
+  feedEngagement7d?: number;
+  authorScore?: number;
+}
+
+export interface StarterPackOverlapMember {
+  did?: string;
+  handle?: string;
+  /** @nullable */
+  displayName?: string | null;
+  /** @nullable */
+  avatar?: string | null;
+}
+
+export type StarterPackOverlapResponsePackA = {
+  name?: string;
+  count?: number;
+};
+
+export type StarterPackOverlapResponsePackB = {
+  name?: string;
+  count?: number;
+};
+
+export interface StarterPackOverlapResponse {
+  ok?: boolean;
+  packA?: StarterPackOverlapResponsePackA;
+  packB?: StarterPackOverlapResponsePackB;
+  shared?: StarterPackOverlapMember[];
+  onlyInA?: StarterPackOverlapMember[];
+  onlyInB?: StarterPackOverlapMember[];
+}
+
+export type BlueskyTrendsResponseTopicsItem = {
+  topic?: string;
+  description?: string;
+  link?: string;
+};
+
+export type BlueskyTrendsResponsePopularFeedsItem = {
+  uri?: string;
+  cid?: string;
+  displayName?: string;
+  /** @nullable */
+  description?: string | null;
+  /** @nullable */
+  avatar?: string | null;
+  likeCount?: number;
+  creatorHandle?: string;
+  creatorDid?: string;
+};
+
+export interface BlueskyTrendsResponse {
+  ok?: boolean;
+  topics?: BlueskyTrendsResponseTopicsItem[];
+  popularFeeds?: BlueskyTrendsResponsePopularFeedsItem[];
+}
+
+export type InspectBlueskyFeedResponseFeed = {
+  uri?: string;
+  displayName?: string;
+  /** @nullable */
+  description?: string | null;
+  likeCount?: number;
+  creatorHandle?: string;
+};
+
+export type InspectBlueskyFeedResponsePostsItem = {
+  uri?: string;
+  authorHandle?: string;
+  authorDid?: string;
+  text?: string;
+  likes?: number;
+  reposts?: number;
+  replies?: number;
+};
+
+export interface InspectBlueskyFeedResponse {
+  ok?: boolean;
+  feed?: InspectBlueskyFeedResponseFeed;
+  suggestedKeywords?: string[];
+  posts?: InspectBlueskyFeedResponsePostsItem[];
 }
 
 export type GetFeedPostsParams = {
@@ -650,6 +881,9 @@ export type SyncFeedList200 = {
 
 export type GetAuthStatus200 = {
   authRequired: boolean;
+  adminKeyConfigured?: boolean;
+  multiTenant?: boolean;
+  registeredUsers?: number;
 };
 
 export type ListStarterPacksParams = {
@@ -692,5 +926,100 @@ export type PreviewStarterPack200 = {
   description?: string | null;
   memberCount?: number;
   members?: PreviewStarterPack200MembersItem[];
+};
+
+export type LoginAccountBody = {
+  identifier?: string;
+  password?: string;
+  bskyHandle?: string;
+  bskyAppPassword?: string;
+};
+
+export type RegisterAccountBody = {
+  email: string;
+  password: string;
+  displayName?: string;
+  slug?: string;
+  bskyHandle?: string;
+  bskyAppPassword?: string;
+};
+
+export type LogoutSession200 = {
+  ok?: boolean;
+};
+
+export type ConnectBlueskyAccountBody = {
+  bskyHandle: string;
+  bskyAppPassword: string;
+};
+
+export type ConnectBlueskyAccount200 = {
+  ok?: boolean;
+  bskyHandle?: string;
+  /** @nullable */
+  bskyDid?: string | null;
+};
+
+export type ListApiTokens200 = {
+  tokens?: ApiTokenInfo[];
+};
+
+export type CreateApiTokenBody = {
+  name?: string;
+  scopes?: string[];
+  expiresInDays?: number;
+};
+
+export type RevokeApiToken200 = {
+  ok?: boolean;
+};
+
+export type ListAudienceWhitelist200 = {
+  ok?: boolean;
+  items?: WhitelistEntry[];
+};
+
+export type AddAudienceWhitelistBody = {
+  actor?: string;
+  did?: string;
+  handle?: string;
+  reason?: string;
+};
+
+export type AddAudienceWhitelist201 = {
+  ok?: boolean;
+  did?: string;
+  handle?: string;
+};
+
+export type RemoveAudienceWhitelist200 = {
+  ok?: boolean;
+};
+
+export type MineFeedAuthorsBody = {
+  feedId: number;
+  queueToFollow?: boolean;
+  limit?: number;
+};
+
+export type MineFeedAuthors200 = {
+  ok?: boolean;
+  feedRecordName?: string;
+  authors?: MinedAuthor[];
+  enqueued?: number;
+  skipped?: number;
+};
+
+export type GetStarterPackOverlapParams = {
+uriA: string;
+uriB: string;
+};
+
+export type GetBlueskyTrendsParams = {
+limit?: number;
+};
+
+export type InspectBlueskyFeedParams = {
+uri: string;
 };
 

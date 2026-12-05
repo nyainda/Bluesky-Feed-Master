@@ -1,9 +1,18 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useGetD1Budget, useGetMcpInfo } from "@workspace/api-client-react";
+import {
+  useConnectBlueskyAccount,
+  useCreateApiToken,
+  useGetAuthSession,
+  useGetD1Budget,
+  useGetMcpInfo,
+  useListApiTokens,
+  useRevokeApiToken,
+} from "@workspace/api-client-react";
 import { toast } from "sonner";
 import {
   Activity,
+  AtSign,
   Bot,
   Check,
   CheckCircle2,
@@ -12,9 +21,11 @@ import {
   KeyRound,
   Loader2,
   Play,
+  Plus,
   RefreshCw,
   Server,
   ShieldCheck,
+  Trash2,
   Wrench,
   XCircle,
 } from "lucide-react";
@@ -77,6 +88,11 @@ export default function Settings() {
 
   const { data: budget } = useGetD1Budget({ days: 14 });
   const { data: mcpInfo } = useGetMcpInfo();
+  const { data: session } = useGetAuthSession();
+  const { data: tokensData, refetch: refetchTokens } = useListApiTokens();
+  const createTokenMut = useCreateApiToken();
+  const revokeTokenMut = useRevokeApiToken();
+  const connectBlueskyMut = useConnectBlueskyAccount();
 
   const [testingConn, setTestingConn] = useState(false);
   const [connResult, setConnResult] = useState<Record<string, unknown> | null>(null);
@@ -89,6 +105,20 @@ export default function Settings() {
   const [copiedMcp, setCopiedMcp] = useState(false);
   const [probingMcp, setProbingMcp] = useState(false);
   const [mcpProbeOutput, setMcpProbeOutput] = useState<string | null>(null);
+
+  // Scoped MCP Token creation
+  const [tokenName, setTokenName] = useState("Antigravity / Claude MCP");
+  const [selectedScopes, setSelectedScopes] = useState<string[]>([
+    "mcp:use",
+    "feeds:read",
+    "feeds:write",
+    "posts:write",
+  ]);
+  const [freshTokenSecret, setFreshTokenSecret] = useState<string | null>(null);
+
+  // Per-tenant Bluesky App Password vault
+  const [vaultHandle, setVaultHandle] = useState("");
+  const [vaultAppPw, setVaultAppPw] = useState("");
 
   async function runConnectionTest() {
     setTestingConn(true);
@@ -316,7 +346,7 @@ export default function Settings() {
                 <div className="flex flex-wrap gap-2">
                   <Button size="sm" onClick={runMigration} disabled={migrating} className="gap-1.5">
                     {migrating ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Wrench className="h-3.5 w-3.5" />}
-                    Apply V2 Migration
+                    Apply V3 Migration
                   </Button>
                   <Button size="sm" variant="outline" onClick={runBackfill} disabled={backfilling} className="gap-1.5">
                     {backfilling ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
@@ -361,6 +391,18 @@ export default function Settings() {
                     </Button>
                   </div>
                 </div>
+
+                {mcpInfo?.oauthDiscovery && (
+                  <div className="rounded-xl border border-primary/25 bg-primary/5 p-3 text-xs space-y-1">
+                    <div className="font-semibold text-foreground">OAuth 2.1 Discovery Enabled (Zero-Config MCP)</div>
+                    <div className="font-mono text-[11px] text-muted-foreground truncate">
+                      Metadata: {mcpInfo.oauthDiscovery}
+                    </div>
+                    <div className="font-mono text-[11px] text-muted-foreground truncate">
+                      Protected Resource: {mcpInfo.oauthProtectedResource}
+                    </div>
+                  </div>
+                )}
 
                 <div className="flex items-center justify-between">
                   <div className="flex gap-1 rounded-lg border bg-muted/40 p-0.5 text-xs">
@@ -431,54 +473,243 @@ export default function Settings() {
           </div>
         </TabsContent>
 
-        <TabsContent value="security" className="mt-5 grid gap-6 lg:grid-cols-2">
+        <TabsContent value="security" className="mt-5 space-y-6">
+          <div className="grid gap-6 lg:grid-cols-2">
+            {/* Multi-Tenant Bluesky Account Vault */}
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2 text-base">
+                  <AtSign className="h-4 w-4 text-primary" />
+                  Tenant Bluesky Credential Vault
+                </CardTitle>
+                <CardDescription>
+                  Signed in as <span className="font-semibold text-foreground">{session?.tenant?.displayName ?? "Default Owner"}</span>
+                  {session?.tenant?.bskyHandle ? ` (@${session.tenant.bskyHandle})` : ""}. Stored encrypted via AES-256-GCM.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                <form
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    if (!vaultHandle.trim() || !vaultAppPw.trim()) return;
+                    try {
+                      const res = await connectBlueskyMut.mutateAsync({
+                        data: { bskyHandle: vaultHandle.trim(), bskyAppPassword: vaultAppPw.trim() },
+                      });
+                      toast.success(`Linked Bluesky account @${res.bskyHandle}`);
+                      setVaultAppPw("");
+                      queryClient.invalidateQueries();
+                    } catch (err) {
+                      toast.error(err instanceof Error ? err.message : "Failed to connect Bluesky account");
+                    }
+                  }}
+                  className="space-y-3"
+                >
+                  <Input
+                    value={vaultHandle}
+                    onChange={(e) => setVaultHandle(e.target.value)}
+                    placeholder="handle.bsky.social"
+                  />
+                  <Input
+                    type="password"
+                    value={vaultAppPw}
+                    onChange={(e) => setVaultAppPw(e.target.value)}
+                    placeholder="App Password (xxxx-xxxx-xxxx-xxxx)"
+                  />
+                  <div className="flex gap-2">
+                    <Button type="submit" size="sm" disabled={connectBlueskyMut.isPending} className="gap-1.5">
+                      {connectBlueskyMut.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ShieldCheck className="h-3.5 w-3.5" />}
+                      Connect / Rotate App Password
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => window.dispatchEvent(new CustomEvent("feedforge:open-auth"))}
+                    >
+                      Switch Workspace
+                    </Button>
+                  </div>
+                </form>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle className="flex items-center gap-2 text-base">
+                  <KeyRound className="h-4 w-4 text-primary" />
+                  Admin API Key (Browser Session)
+                </CardTitle>
+                <CardDescription>
+                  Set <code className="font-mono">wrangler secret put ADMIN_API_KEY</code> on the Worker or sign in with a scoped token.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <form onSubmit={saveLocalKey} className="space-y-3">
+                  <Input
+                    type="password"
+                    value={apiKeyInput}
+                    onChange={(e) => setApiKeyInput(e.target.value)}
+                    placeholder="Enter your Bearer / X-API-Key..."
+                  />
+                  <div className="flex gap-2">
+                    <Button type="submit" size="sm" className="gap-1.5">
+                      <ShieldCheck className="h-3.5 w-3.5" /> Save &amp; Verify Key
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        clearStoredApiKey();
+                        setApiKeyInput("");
+                        toast.info("Cleared stored API key");
+                      }}
+                    >
+                      Clear Key
+                    </Button>
+                  </div>
+                </form>
+              </CardContent>
+            </Card>
+          </div>
+
+          {/* Scoped Personal & MCP API Tokens */}
           <Card>
             <CardHeader>
               <CardTitle className="flex items-center gap-2 text-base">
-                <KeyRound className="h-4 w-4 text-primary" />
-                Admin API Key (Browser Session)
+                <Bot className="h-4 w-4 text-primary" />
+                Scoped Personal &amp; MCP API Tokens (`ff_tok_...`)
               </CardTitle>
               <CardDescription>
-                Set <code className="font-mono">wrangler secret put ADMIN_API_KEY</code> on the Worker to protect `/api/*` and `/mcp`.
+                Mint least-privilege bearer tokens for Claude, Cursor, Antigravity, or scripts to manage your feeds and compose posts.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
-              <form onSubmit={saveLocalKey} className="space-y-3">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
                 <Input
-                  type="password"
-                  value={apiKeyInput}
-                  onChange={(e) => setApiKeyInput(e.target.value)}
-                  placeholder="Enter your Bearer / X-API-Key..."
+                  value={tokenName}
+                  onChange={(e) => setTokenName(e.target.value)}
+                  placeholder="Token label (e.g. Claude Desktop MCP)"
+                  className="max-w-xs"
                 />
-                <div className="flex gap-2">
-                  <Button type="submit" size="sm" className="gap-1.5">
-                    <ShieldCheck className="h-3.5 w-3.5" /> Save &amp; Verify Key
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="outline"
-                    onClick={() => {
-                      clearStoredApiKey();
-                      setApiKeyInput("");
-                      toast.info("Cleared stored API key");
-                    }}
-                  >
-                    Clear Key
-                  </Button>
+                <div className="flex flex-wrap gap-1.5">
+                  {["mcp:use", "feeds:read", "feeds:write", "posts:write", "audience:write"].map((scope) => {
+                    const active = selectedScopes.includes(scope);
+                    return (
+                      <button
+                        key={scope}
+                        type="button"
+                        onClick={() =>
+                          setSelectedScopes((prev) =>
+                            active ? prev.filter((s) => s !== scope) : [...prev, scope],
+                          )
+                        }
+                        className={`rounded-full border px-2.5 py-1 font-mono text-[11px] transition-colors ${
+                          active
+                            ? "border-primary bg-primary text-primary-foreground"
+                            : "border-border text-muted-foreground"
+                        }`}
+                      >
+                        {scope}
+                      </button>
+                    );
+                  })}
                 </div>
-              </form>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={createTokenMut.isPending}
+                  onClick={async () => {
+                    try {
+                      const res = await createTokenMut.mutateAsync({
+                        data: { name: tokenName.trim() || "MCP Token", scopes: selectedScopes },
+                      });
+                      setFreshTokenSecret(res.token ?? null);
+                      toast.success("Scoped token minted — copy it now!");
+                      refetchTokens();
+                    } catch (err) {
+                      toast.error(err instanceof Error ? err.message : "Failed to create token");
+                    }
+                  }}
+                  className="gap-1.5 shrink-0"
+                >
+                  {createTokenMut.isPending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />}
+                  Mint Token
+                </Button>
+              </div>
+
+              {freshTokenSecret && (
+                <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs space-y-2">
+                  <div className="font-semibold text-emerald-500">
+                    Copy your new token now (shown once):
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Input readOnly value={freshTokenSecret} className="font-mono text-xs bg-background" />
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        navigator.clipboard.writeText(freshTokenSecret);
+                        toast.success("Token copied!");
+                      }}
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                </div>
+              )}
+
+              <div className="space-y-2">
+                {(tokensData?.tokens ?? []).map((t) => (
+                  <div
+                    key={t.id}
+                    className="flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs"
+                  >
+                    <div className="space-y-0.5 min-w-0">
+                      <div className="font-semibold flex items-center gap-2">
+                        <span>{t.name}</span>
+                        <code className="font-mono text-[11px] text-muted-foreground">{t.tokenPrefix}…</code>
+                        {t.revokedAt && <Badge variant="destructive" className="text-[10px]">Revoked</Badge>}
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {(t.scopes ?? []).map((s) => (
+                          <Badge key={s} variant="secondary" className="font-mono text-[10px]">
+                            {s}
+                          </Badge>
+                        ))}
+                      </div>
+                    </div>
+                    {!t.revokedAt && t.id && (
+                      <Button
+                        size="icon"
+                        variant="ghost"
+                        className="h-7 w-7 text-muted-foreground hover:text-destructive"
+                        onClick={async () => {
+                          await revokeTokenMut.mutateAsync({ id: t.id! });
+                          toast.info("Token revoked");
+                          refetchTokens();
+                        }}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    )}
+                  </div>
+                ))}
+              </div>
             </CardContent>
           </Card>
 
           <Card>
             <CardHeader>
-              <CardTitle className="text-base">Public ATProto XRPC Endpoints</CardTitle>
-              <CardDescription>Used by Bluesky AppView (always open without API key)</CardDescription>
+              <CardTitle className="text-base">Public ATProto &amp; OAuth Discovery Endpoints</CardTitle>
+              <CardDescription>Open protocol endpoints for Bluesky AppView &amp; MCP Clients</CardDescription>
             </CardHeader>
             <CardContent className="space-y-2 text-xs font-mono">
               {[
                 "/.well-known/did.json",
+                "/.well-known/oauth-protected-resource",
+                "/.well-known/oauth-authorization-server",
                 "/xrpc/app.bsky.feed.describeFeedGenerator",
                 "/xrpc/app.bsky.feed.getFeedSkeleton",
                 "/xrpc/app.bsky.feed.sendInteractions",

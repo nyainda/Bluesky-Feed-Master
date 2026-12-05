@@ -2,11 +2,14 @@ import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useLocation } from "wouter";
 import { useTheme } from "next-themes";
 import {
+  getGetAuthSessionQueryKey,
   getGetStatsPulseQueryKey,
   getListFeedsQueryKey,
+  useGetAuthSession,
   useGetStatsPulse,
   useListFeeds,
 } from "@workspace/api-client-react";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
   BarChart3,
@@ -17,6 +20,7 @@ import {
   FileText,
   Flame,
   LayoutDashboard,
+  LogOut,
   Menu,
   Moon,
   PenSquare,
@@ -27,9 +31,11 @@ import {
   Sliders,
   Sparkles,
   Sun,
+  UserCheck,
   Users,
   X,
 } from "lucide-react";
+import { apiJson, clearStoredApiKey } from "@/lib/auth";
 import { Button } from "@/components/ui/button";
 import {
   CommandDialog,
@@ -68,6 +74,17 @@ export default function Layout({ children }: { children: ReactNode }) {
   const { data: feeds } = useListFeeds({
     query: { queryKey: getListFeedsQueryKey(), staleTime: 60_000 },
   });
+
+  const queryClient = useQueryClient();
+  const { data: session } = useGetAuthSession({
+    query: { queryKey: getGetAuthSessionQueryKey(), staleTime: 60_000 },
+  });
+
+  async function handleSignOut() {
+    await apiJson("/api/auth/logout", { method: "POST" }).catch(() => {});
+    clearStoredApiKey();
+    await queryClient.invalidateQueries();
+  }
 
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
@@ -143,7 +160,7 @@ export default function Layout({ children }: { children: ReactNode }) {
             <div className="flex items-center gap-1.5 font-display text-sm font-bold tracking-tight">
               FeedForge
               <span className="rounded bg-primary/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-primary">
-                V2
+                V3
               </span>
             </div>
             <p className="text-[11px] text-muted-foreground">ATProto Studio</p>
@@ -351,6 +368,33 @@ export default function Layout({ children }: { children: ReactNode }) {
           </div>
 
           <div className="flex items-center gap-2">
+            {/* Multi-tenant Workspace Switcher */}
+            <button
+              type="button"
+              onClick={() => window.dispatchEvent(new CustomEvent("feedforge:open-auth"))}
+              className="hidden sm:flex items-center gap-1.5 rounded-full border border-border/80 bg-card px-2.5 py-1 text-xs text-muted-foreground hover:border-primary/40 hover:text-foreground transition-colors"
+              title="Switch workspace account or sign in"
+            >
+              <UserCheck className="h-3.5 w-3.5 text-primary" />
+              <span className="max-w-[130px] truncate font-medium text-foreground">
+                {session?.tenant?.bskyHandle
+                  ? `@${session.tenant.bskyHandle}`
+                  : session?.tenant?.displayName ?? "Sign In"}
+              </span>
+            </button>
+            {session?.authenticated && (
+              <Button
+                variant="ghost"
+                size="icon"
+                className="hidden sm:inline-flex h-8 w-8 text-muted-foreground hover:text-rose-500"
+                onClick={handleSignOut}
+                title="Sign out"
+                aria-label="Sign out"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+              </Button>
+            )}
+
             {/* Live Cron Tick Pill */}
             <Link
               href="/settings"
