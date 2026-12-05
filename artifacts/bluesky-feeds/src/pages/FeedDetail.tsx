@@ -45,6 +45,7 @@ import PageHeader from "@/components/PageHeader";
 import ApiErrorAlert from "@/components/ApiErrorAlert";
 import FeedRulesPanel from "@/components/feeds/FeedRulesPanel";
 import FeedPreviewPane from "@/components/feeds/FeedPreviewPane";
+import FeedLabTab from "@/components/feeds/FeedLabTab";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -370,9 +371,10 @@ export default function FeedDetail() {
           {/* Left Studio Workbench */}
           <div className="xl:col-span-7 space-y-4">
             <Tabs defaultValue="keywords" className="w-full">
-              <TabsList className="grid w-full grid-cols-4">
+              <TabsList className="grid w-full grid-cols-5">
                 <TabsTrigger value="keywords">Keywords</TabsTrigger>
                 <TabsTrigger value="rules">Rules &amp; Rank</TabsTrigger>
+                <TabsTrigger value="lab">Feed Lab</TabsTrigger>
                 <TabsTrigger value="telemetry">Telemetry</TabsTrigger>
                 <TabsTrigger value="profile">Profile &amp; Auto</TabsTrigger>
               </TabsList>
@@ -508,6 +510,14 @@ export default function FeedDetail() {
                   saving={updateFeedMut.isPending}
                   onSave={handleSaveRules}
                   onSyncedList={() => queryClient.invalidateQueries({ queryKey: [`/api/feeds/${feedId}`] })}
+                />
+              </TabsContent>
+
+              <TabsContent value="lab" className="mt-4">
+                <FeedLabTab
+                  feedId={feed.id}
+                  currentMode={feed.rankingMode || "balanced"}
+                  currentConfig={feed.filterConfig ?? {}}
                 />
               </TabsContent>
 

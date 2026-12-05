@@ -1,11 +1,16 @@
 import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useListFeeds } from "@workspace/api-client-react";
+import {
+  getGetStarterPackOverlapQueryKey,
+  useGetStarterPackOverlap,
+  useListFeeds,
+} from "@workspace/api-client-react";
 import { toast } from "sonner";
 import {
   Compass,
   Download,
   ExternalLink,
+  GitCompare,
   Loader2,
   Plus,
   Search,
@@ -64,6 +69,20 @@ export default function StarterPacksTab() {
   const [memberHandlesOrDids, setMemberHandlesOrDids] = useState("");
   const [linkedFeedUri, setLinkedFeedUri] = useState("");
   const [creatingPack, setCreatingPack] = useState(false);
+
+  // Overlap Explorer
+  const [overlapUriA, setOverlapUriA] = useState("");
+  const [overlapUriB, setOverlapUriB] = useState("");
+  const [compareTrigger, setCompareTrigger] = useState<{ uriA: string; uriB: string } | null>(null);
+  const { data: overlapRes, isFetching: comparingOverlap } = useGetStarterPackOverlap(
+    compareTrigger ?? { uriA: "", uriB: "" },
+    {
+      query: {
+        queryKey: getGetStarterPackOverlapQueryKey(compareTrigger ?? { uriA: "", uriB: "" }),
+        enabled: Boolean(compareTrigger?.uriA && compareTrigger?.uriB),
+      },
+    },
+  );
 
   const { data: packsData, refetch: refetchPacks, isFetching } = useQuery({
     queryKey: ["/api/bluesky/starter-packs", actorQuery],
@@ -400,6 +419,90 @@ export default function StarterPacksTab() {
               Publish Starter Pack on Bluesky
             </Button>
           </form>
+        </CardContent>
+      </Card>
+
+      {/* Starter Pack / List Overlap Explorer */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-base">
+            <GitCompare className="h-4 w-4 text-primary" />
+            Starter Pack Overlap &amp; Diff Explorer
+          </CardTitle>
+          <CardDescription>
+            Compare two Bluesky Starter Packs or Lists (`at://...`) to find shared creators vs unique audiences.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Input
+              value={overlapUriA}
+              onChange={(e) => setOverlapUriA(e.target.value)}
+              placeholder="Pack / List A URI (at://did:plc:...)"
+              className="font-mono text-xs"
+            />
+            <Input
+              value={overlapUriB}
+              onChange={(e) => setOverlapUriB(e.target.value)}
+              placeholder="Pack / List B URI (at://did:plc:...)"
+              className="font-mono text-xs"
+            />
+          </div>
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            disabled={comparingOverlap}
+            onClick={() => {
+              if (!overlapUriA.trim().startsWith("at://") || !overlapUriB.trim().startsWith("at://")) {
+                toast.error("Paste valid at:// URIs for both Pack A and Pack B");
+                return;
+              }
+              setCompareTrigger({ uriA: overlapUriA.trim(), uriB: overlapUriB.trim() });
+            }}
+            className="gap-1.5"
+          >
+            {comparingOverlap ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <GitCompare className="h-3.5 w-3.5" />}
+            Compare Audiences
+          </Button>
+
+          {overlapRes && (
+            <div className="space-y-3 rounded-xl border bg-muted/20 p-4 text-xs">
+              <div className="grid grid-cols-3 gap-2 text-center">
+                <div className="rounded-lg border bg-background p-2">
+                  <div className="font-mono text-base font-bold text-primary">
+                    {overlapRes.shared?.length ?? 0}
+                  </div>
+                  <div className="text-[11px] text-muted-foreground">Shared Members</div>
+                </div>
+                <div className="rounded-lg border bg-background p-2">
+                  <div className="font-mono text-base font-bold">
+                    {overlapRes.onlyInA?.length ?? 0}
+                  </div>
+                  <div className="text-[11px] text-muted-foreground truncate">
+                    Unique to {overlapRes.packA?.name ?? "A"}
+                  </div>
+                </div>
+                <div className="rounded-lg border bg-background p-2">
+                  <div className="font-mono text-base font-bold">
+                    {overlapRes.onlyInB?.length ?? 0}
+                  </div>
+                  <div className="text-[11px] text-muted-foreground truncate">
+                    Unique to {overlapRes.packB?.name ?? "B"}
+                  </div>
+                </div>
+              </div>
+              {(overlapRes.shared?.length ?? 0) > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {overlapRes.shared!.slice(0, 20).map((m) => (
+                    <Badge key={m.did} variant="outline" className="font-mono text-[10px]">
+                      @{m.handle}
+                    </Badge>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </CardContent>
       </Card>
     </div>

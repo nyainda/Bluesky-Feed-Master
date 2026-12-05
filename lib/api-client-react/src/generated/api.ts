@@ -21,15 +21,24 @@ import type {
 
 import type {
   ActivityBucket,
+  AddAudienceWhitelist201,
+  AddAudienceWhitelistBody,
   AudiencePage,
+  AuthLoginResponse,
+  AuthSessionResponse,
   AuthorStat,
   BestTimeResponse,
   BlueskyFeedInfo,
   BlueskyProfile,
+  BlueskyTrendsResponse,
   BulkActionBody,
   BulkActionResult,
   ComposeBody,
   ComposeResult,
+  ConnectBlueskyAccount200,
+  ConnectBlueskyAccountBody,
+  CreateApiTokenBody,
+  CreateApiTokenResponse,
   CreateFeedBody,
   CreateKeywordBody,
   CreateScheduledPostBody,
@@ -40,32 +49,48 @@ import type {
   DeleteScheduledPost200,
   EngagementOverview,
   Feed,
+  FeedExplainResponse,
   FeedInteractionsSummary,
   FeedRanking,
   FirehoseStatus,
   FollowerSnapshot,
   GetAuthStatus200,
+  GetBlueskyTrendsParams,
   GetD1BudgetParams,
   GetEngagementOverviewParams,
   GetFeedPostsParams,
   GetFollowersParams,
   GetFollowingParams,
   GetMyPostsParams,
+  GetStarterPackOverlapParams,
   GetTopPostsParams,
   HashtagAnalysisResponse,
   HealthStatus,
+  InspectBlueskyFeedParams,
+  InspectBlueskyFeedResponse,
   Keyword,
   KeywordStat,
+  ListApiTokens200,
+  ListAudienceWhitelist200,
   ListPostsParams,
   ListStarterPacks200,
   ListStarterPacksParams,
+  LoginAccountBody,
+  LogoutSession200,
   McpInfo,
+  MineFeedAuthors200,
+  MineFeedAuthorsBody,
   MyPostsResponse,
   PostsPage,
   PreviewStarterPack200,
   PreviewStarterPackParams,
   PublishFeedResult,
+  RegisterAccountBody,
+  RemoveAudienceWhitelist200,
+  RevokeApiToken200,
   ScheduledPost,
+  SimulateFeedBody,
+  StarterPackOverlapResponse,
   StatsOverview,
   StatsPulse,
   SyncEngagementBody,
@@ -3464,7 +3489,7 @@ export const getGetAuthStatusUrl = () => {
 }
 
 /**
- * @summary Check whether ADMIN_API_KEY protection is enabled
+ * @summary Check authentication mode and multi-tenant registration status
  */
 export const getAuthStatus = async ( options?: RequestInit): Promise<GetAuthStatus200> => {
 
@@ -3511,7 +3536,7 @@ export type GetAuthStatusQueryError = ErrorType<unknown>
 
 
 /**
- * @summary Check whether ADMIN_API_KEY protection is enabled
+ * @summary Check authentication mode and multi-tenant registration status
  */
 
 export function useGetAuthStatus<TData = Awaited<ReturnType<typeof getAuthStatus>>, TError = ErrorType<unknown>>(
@@ -3835,6 +3860,1267 @@ export function usePreviewStarterPack<TData = Awaited<ReturnType<typeof previewS
  ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
 
   const queryOptions = getPreviewStarterPackQueryOptions(params,options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getSimulateFeedUrl = (id: number,) => {
+
+
+
+
+  return `/api/feeds/${id}/simulate`
+}
+
+/**
+ * @summary Dry-run feed algorithm simulator without writing to D1
+ */
+export const simulateFeed = async (id: number,
+    simulateFeedBody?: SimulateFeedBody, options?: RequestInit): Promise<FeedExplainResponse> => {
+
+  return customFetch<FeedExplainResponse>(getSimulateFeedUrl(id),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(simulateFeedBody)
+  }
+);}
+
+
+
+
+export const getSimulateFeedMutationOptions = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof simulateFeed>>, TError,{id: number;data?: BodyType<SimulateFeedBody>}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof simulateFeed>>, TError,{id: number;data?: BodyType<SimulateFeedBody>}, TContext> => {
+
+const mutationKey = ['simulateFeed'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof simulateFeed>>, {id: number;data?: BodyType<SimulateFeedBody>}> = (props) => {
+          const {id,data} = props ?? {};
+
+          return  simulateFeed(id,data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type SimulateFeedMutationResult = NonNullable<Awaited<ReturnType<typeof simulateFeed>>>
+    export type SimulateFeedMutationBody = BodyType<SimulateFeedBody> | undefined
+    export type SimulateFeedMutationError = ErrorType<unknown>
+
+    /**
+ * @summary Dry-run feed algorithm simulator without writing to D1
+ */
+export const useSimulateFeed = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof simulateFeed>>, TError,{id: number;data?: BodyType<SimulateFeedBody>}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof simulateFeed>>,
+        TError,
+        {id: number;data?: BodyType<SimulateFeedBody>},
+        TContext
+      > => {
+      return useMutation(getSimulateFeedMutationOptions(options));
+    }
+
+export const getExplainFeedRankingsUrl = (id: number,) => {
+
+
+
+
+  return `/api/feeds/${id}/explain`
+}
+
+/**
+ * @summary Inspect persisted per-factor ranking breakdown for top posts in a feed
+ */
+export const explainFeedRankings = async (id: number, options?: RequestInit): Promise<FeedExplainResponse> => {
+
+  return customFetch<FeedExplainResponse>(getExplainFeedRankingsUrl(id),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getExplainFeedRankingsQueryKey = (id: number,) => {
+    return [
+    `/api/feeds/${id}/explain`
+    ] as const;
+    }
+
+
+export const getExplainFeedRankingsQueryOptions = <TData = Awaited<ReturnType<typeof explainFeedRankings>>, TError = ErrorType<unknown>>(id: number, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof explainFeedRankings>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getExplainFeedRankingsQueryKey(id);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof explainFeedRankings>>> = ({ signal }) => explainFeedRankings(id, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, enabled: id !== null && id !== undefined, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof explainFeedRankings>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type ExplainFeedRankingsQueryResult = NonNullable<Awaited<ReturnType<typeof explainFeedRankings>>>
+export type ExplainFeedRankingsQueryError = ErrorType<unknown>
+
+
+/**
+ * @summary Inspect persisted per-factor ranking breakdown for top posts in a feed
+ */
+
+export function useExplainFeedRankings<TData = Awaited<ReturnType<typeof explainFeedRankings>>, TError = ErrorType<unknown>>(
+ id: number, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof explainFeedRankings>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getExplainFeedRankingsQueryOptions(id,options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getGetAuthSessionUrl = () => {
+
+
+
+
+  return `/api/auth/session`
+}
+
+/**
+ * @summary Get current multi-tenant session & scopes
+ */
+export const getAuthSession = async ( options?: RequestInit): Promise<AuthSessionResponse> => {
+
+  return customFetch<AuthSessionResponse>(getGetAuthSessionUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetAuthSessionQueryKey = () => {
+    return [
+    `/api/auth/session`
+    ] as const;
+    }
+
+
+export const getGetAuthSessionQueryOptions = <TData = Awaited<ReturnType<typeof getAuthSession>>, TError = ErrorType<unknown>>( options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getAuthSession>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetAuthSessionQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getAuthSession>>> = ({ signal }) => getAuthSession({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getAuthSession>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type GetAuthSessionQueryResult = NonNullable<Awaited<ReturnType<typeof getAuthSession>>>
+export type GetAuthSessionQueryError = ErrorType<unknown>
+
+
+/**
+ * @summary Get current multi-tenant session & scopes
+ */
+
+export function useGetAuthSession<TData = Awaited<ReturnType<typeof getAuthSession>>, TError = ErrorType<unknown>>(
+  options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getAuthSession>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getGetAuthSessionQueryOptions(options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getLoginAccountUrl = () => {
+
+
+
+
+  return `/api/auth/login`
+}
+
+/**
+ * @summary Sign in with workspace email/slug + password OR Bluesky handle + App Password
+ */
+export const loginAccount = async (loginAccountBody: LoginAccountBody, options?: RequestInit): Promise<AuthLoginResponse> => {
+
+  return customFetch<AuthLoginResponse>(getLoginAccountUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(loginAccountBody)
+  }
+);}
+
+
+
+
+export const getLoginAccountMutationOptions = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof loginAccount>>, TError,{data: BodyType<LoginAccountBody>}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof loginAccount>>, TError,{data: BodyType<LoginAccountBody>}, TContext> => {
+
+const mutationKey = ['loginAccount'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof loginAccount>>, {data: BodyType<LoginAccountBody>}> = (props) => {
+          const {data} = props ?? {};
+
+          return  loginAccount(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type LoginAccountMutationResult = NonNullable<Awaited<ReturnType<typeof loginAccount>>>
+    export type LoginAccountMutationBody = BodyType<LoginAccountBody>
+    export type LoginAccountMutationError = ErrorType<unknown>
+
+    /**
+ * @summary Sign in with workspace email/slug + password OR Bluesky handle + App Password
+ */
+export const useLoginAccount = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof loginAccount>>, TError,{data: BodyType<LoginAccountBody>}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof loginAccount>>,
+        TError,
+        {data: BodyType<LoginAccountBody>},
+        TContext
+      > => {
+      return useMutation(getLoginAccountMutationOptions(options));
+    }
+
+export const getRegisterAccountUrl = () => {
+
+
+
+
+  return `/api/auth/register`
+}
+
+/**
+ * @summary Create a new multi-tenant workspace account
+ */
+export const registerAccount = async (registerAccountBody: RegisterAccountBody, options?: RequestInit): Promise<AuthLoginResponse> => {
+
+  return customFetch<AuthLoginResponse>(getRegisterAccountUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(registerAccountBody)
+  }
+);}
+
+
+
+
+export const getRegisterAccountMutationOptions = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof registerAccount>>, TError,{data: BodyType<RegisterAccountBody>}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof registerAccount>>, TError,{data: BodyType<RegisterAccountBody>}, TContext> => {
+
+const mutationKey = ['registerAccount'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof registerAccount>>, {data: BodyType<RegisterAccountBody>}> = (props) => {
+          const {data} = props ?? {};
+
+          return  registerAccount(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type RegisterAccountMutationResult = NonNullable<Awaited<ReturnType<typeof registerAccount>>>
+    export type RegisterAccountMutationBody = BodyType<RegisterAccountBody>
+    export type RegisterAccountMutationError = ErrorType<unknown>
+
+    /**
+ * @summary Create a new multi-tenant workspace account
+ */
+export const useRegisterAccount = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof registerAccount>>, TError,{data: BodyType<RegisterAccountBody>}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof registerAccount>>,
+        TError,
+        {data: BodyType<RegisterAccountBody>},
+        TContext
+      > => {
+      return useMutation(getRegisterAccountMutationOptions(options));
+    }
+
+export const getLogoutSessionUrl = () => {
+
+
+
+
+  return `/api/auth/logout`
+}
+
+/**
+ * @summary Revoke current bearer session
+ */
+export const logoutSession = async ( options?: RequestInit): Promise<LogoutSession200> => {
+
+  return customFetch<LogoutSession200>(getLogoutSessionUrl(),
+  {
+    ...options,
+    method: 'POST'
+
+
+  }
+);}
+
+
+
+
+export const getLogoutSessionMutationOptions = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof logoutSession>>, TError,void, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof logoutSession>>, TError,void, TContext> => {
+
+const mutationKey = ['logoutSession'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof logoutSession>>, void> = () => {
+
+
+          return  logoutSession(requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type LogoutSessionMutationResult = NonNullable<Awaited<ReturnType<typeof logoutSession>>>
+
+    export type LogoutSessionMutationError = ErrorType<unknown>
+
+    /**
+ * @summary Revoke current bearer session
+ */
+export const useLogoutSession = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof logoutSession>>, TError,void, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof logoutSession>>,
+        TError,
+        void,
+        TContext
+      > => {
+      return useMutation(getLogoutSessionMutationOptions(options));
+    }
+
+export const getConnectBlueskyAccountUrl = () => {
+
+
+
+
+  return `/api/auth/connect-bluesky`
+}
+
+/**
+ * @summary Link or update encrypted Bluesky App Password for active tenant
+ */
+export const connectBlueskyAccount = async (connectBlueskyAccountBody: ConnectBlueskyAccountBody, options?: RequestInit): Promise<ConnectBlueskyAccount200> => {
+
+  return customFetch<ConnectBlueskyAccount200>(getConnectBlueskyAccountUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(connectBlueskyAccountBody)
+  }
+);}
+
+
+
+
+export const getConnectBlueskyAccountMutationOptions = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof connectBlueskyAccount>>, TError,{data: BodyType<ConnectBlueskyAccountBody>}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof connectBlueskyAccount>>, TError,{data: BodyType<ConnectBlueskyAccountBody>}, TContext> => {
+
+const mutationKey = ['connectBlueskyAccount'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof connectBlueskyAccount>>, {data: BodyType<ConnectBlueskyAccountBody>}> = (props) => {
+          const {data} = props ?? {};
+
+          return  connectBlueskyAccount(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type ConnectBlueskyAccountMutationResult = NonNullable<Awaited<ReturnType<typeof connectBlueskyAccount>>>
+    export type ConnectBlueskyAccountMutationBody = BodyType<ConnectBlueskyAccountBody>
+    export type ConnectBlueskyAccountMutationError = ErrorType<unknown>
+
+    /**
+ * @summary Link or update encrypted Bluesky App Password for active tenant
+ */
+export const useConnectBlueskyAccount = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof connectBlueskyAccount>>, TError,{data: BodyType<ConnectBlueskyAccountBody>}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof connectBlueskyAccount>>,
+        TError,
+        {data: BodyType<ConnectBlueskyAccountBody>},
+        TContext
+      > => {
+      return useMutation(getConnectBlueskyAccountMutationOptions(options));
+    }
+
+export const getListApiTokensUrl = () => {
+
+
+
+
+  return `/api/auth/tokens`
+}
+
+/**
+ * @summary List scoped API & MCP tokens for the active tenant
+ */
+export const listApiTokens = async ( options?: RequestInit): Promise<ListApiTokens200> => {
+
+  return customFetch<ListApiTokens200>(getListApiTokensUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getListApiTokensQueryKey = () => {
+    return [
+    `/api/auth/tokens`
+    ] as const;
+    }
+
+
+export const getListApiTokensQueryOptions = <TData = Awaited<ReturnType<typeof listApiTokens>>, TError = ErrorType<unknown>>( options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof listApiTokens>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListApiTokensQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listApiTokens>>> = ({ signal }) => listApiTokens({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listApiTokens>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type ListApiTokensQueryResult = NonNullable<Awaited<ReturnType<typeof listApiTokens>>>
+export type ListApiTokensQueryError = ErrorType<unknown>
+
+
+/**
+ * @summary List scoped API & MCP tokens for the active tenant
+ */
+
+export function useListApiTokens<TData = Awaited<ReturnType<typeof listApiTokens>>, TError = ErrorType<unknown>>(
+  options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof listApiTokens>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getListApiTokensQueryOptions(options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getCreateApiTokenUrl = () => {
+
+
+
+
+  return `/api/auth/tokens`
+}
+
+/**
+ * @summary Mint a new scoped API / MCP bearer token
+ */
+export const createApiToken = async (createApiTokenBody: CreateApiTokenBody, options?: RequestInit): Promise<CreateApiTokenResponse> => {
+
+  return customFetch<CreateApiTokenResponse>(getCreateApiTokenUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(createApiTokenBody)
+  }
+);}
+
+
+
+
+export const getCreateApiTokenMutationOptions = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createApiToken>>, TError,{data: BodyType<CreateApiTokenBody>}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof createApiToken>>, TError,{data: BodyType<CreateApiTokenBody>}, TContext> => {
+
+const mutationKey = ['createApiToken'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof createApiToken>>, {data: BodyType<CreateApiTokenBody>}> = (props) => {
+          const {data} = props ?? {};
+
+          return  createApiToken(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type CreateApiTokenMutationResult = NonNullable<Awaited<ReturnType<typeof createApiToken>>>
+    export type CreateApiTokenMutationBody = BodyType<CreateApiTokenBody>
+    export type CreateApiTokenMutationError = ErrorType<unknown>
+
+    /**
+ * @summary Mint a new scoped API / MCP bearer token
+ */
+export const useCreateApiToken = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof createApiToken>>, TError,{data: BodyType<CreateApiTokenBody>}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof createApiToken>>,
+        TError,
+        {data: BodyType<CreateApiTokenBody>},
+        TContext
+      > => {
+      return useMutation(getCreateApiTokenMutationOptions(options));
+    }
+
+export const getRevokeApiTokenUrl = (id: string,) => {
+
+
+
+
+  return `/api/auth/tokens/${id}`
+}
+
+/**
+ * @summary Revoke an API / MCP token by ID
+ */
+export const revokeApiToken = async (id: string, options?: RequestInit): Promise<RevokeApiToken200> => {
+
+  return customFetch<RevokeApiToken200>(getRevokeApiTokenUrl(id),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+);}
+
+
+
+
+export const getRevokeApiTokenMutationOptions = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof revokeApiToken>>, TError,{id: string}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof revokeApiToken>>, TError,{id: string}, TContext> => {
+
+const mutationKey = ['revokeApiToken'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof revokeApiToken>>, {id: string}> = (props) => {
+          const {id} = props ?? {};
+
+          return  revokeApiToken(id,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type RevokeApiTokenMutationResult = NonNullable<Awaited<ReturnType<typeof revokeApiToken>>>
+
+    export type RevokeApiTokenMutationError = ErrorType<unknown>
+
+    /**
+ * @summary Revoke an API / MCP token by ID
+ */
+export const useRevokeApiToken = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof revokeApiToken>>, TError,{id: string}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof revokeApiToken>>,
+        TError,
+        {id: string},
+        TContext
+      > => {
+      return useMutation(getRevokeApiTokenMutationOptions(options));
+    }
+
+export const getListAudienceWhitelistUrl = () => {
+
+
+
+
+  return `/api/audience/whitelist`
+}
+
+/**
+ * @summary List VIP accounts protected from auto-unfollow
+ */
+export const listAudienceWhitelist = async ( options?: RequestInit): Promise<ListAudienceWhitelist200> => {
+
+  return customFetch<ListAudienceWhitelist200>(getListAudienceWhitelistUrl(),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getListAudienceWhitelistQueryKey = () => {
+    return [
+    `/api/audience/whitelist`
+    ] as const;
+    }
+
+
+export const getListAudienceWhitelistQueryOptions = <TData = Awaited<ReturnType<typeof listAudienceWhitelist>>, TError = ErrorType<unknown>>( options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof listAudienceWhitelist>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getListAudienceWhitelistQueryKey();
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof listAudienceWhitelist>>> = ({ signal }) => listAudienceWhitelist({ signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof listAudienceWhitelist>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type ListAudienceWhitelistQueryResult = NonNullable<Awaited<ReturnType<typeof listAudienceWhitelist>>>
+export type ListAudienceWhitelistQueryError = ErrorType<unknown>
+
+
+/**
+ * @summary List VIP accounts protected from auto-unfollow
+ */
+
+export function useListAudienceWhitelist<TData = Awaited<ReturnType<typeof listAudienceWhitelist>>, TError = ErrorType<unknown>>(
+  options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof listAudienceWhitelist>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getListAudienceWhitelistQueryOptions(options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getAddAudienceWhitelistUrl = () => {
+
+
+
+
+  return `/api/audience/whitelist`
+}
+
+/**
+ * @summary Protect a Bluesky handle or DID from unfollow automation
+ */
+export const addAudienceWhitelist = async (addAudienceWhitelistBody: AddAudienceWhitelistBody, options?: RequestInit): Promise<AddAudienceWhitelist201> => {
+
+  return customFetch<AddAudienceWhitelist201>(getAddAudienceWhitelistUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(addAudienceWhitelistBody)
+  }
+);}
+
+
+
+
+export const getAddAudienceWhitelistMutationOptions = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof addAudienceWhitelist>>, TError,{data: BodyType<AddAudienceWhitelistBody>}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof addAudienceWhitelist>>, TError,{data: BodyType<AddAudienceWhitelistBody>}, TContext> => {
+
+const mutationKey = ['addAudienceWhitelist'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof addAudienceWhitelist>>, {data: BodyType<AddAudienceWhitelistBody>}> = (props) => {
+          const {data} = props ?? {};
+
+          return  addAudienceWhitelist(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type AddAudienceWhitelistMutationResult = NonNullable<Awaited<ReturnType<typeof addAudienceWhitelist>>>
+    export type AddAudienceWhitelistMutationBody = BodyType<AddAudienceWhitelistBody>
+    export type AddAudienceWhitelistMutationError = ErrorType<unknown>
+
+    /**
+ * @summary Protect a Bluesky handle or DID from unfollow automation
+ */
+export const useAddAudienceWhitelist = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof addAudienceWhitelist>>, TError,{data: BodyType<AddAudienceWhitelistBody>}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof addAudienceWhitelist>>,
+        TError,
+        {data: BodyType<AddAudienceWhitelistBody>},
+        TContext
+      > => {
+      return useMutation(getAddAudienceWhitelistMutationOptions(options));
+    }
+
+export const getRemoveAudienceWhitelistUrl = (did: string,) => {
+
+
+
+
+  return `/api/audience/whitelist/${did}`
+}
+
+/**
+ * @summary Remove an account from the VIP whitelist
+ */
+export const removeAudienceWhitelist = async (did: string, options?: RequestInit): Promise<RemoveAudienceWhitelist200> => {
+
+  return customFetch<RemoveAudienceWhitelist200>(getRemoveAudienceWhitelistUrl(did),
+  {
+    ...options,
+    method: 'DELETE'
+
+
+  }
+);}
+
+
+
+
+export const getRemoveAudienceWhitelistMutationOptions = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof removeAudienceWhitelist>>, TError,{did: string}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof removeAudienceWhitelist>>, TError,{did: string}, TContext> => {
+
+const mutationKey = ['removeAudienceWhitelist'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof removeAudienceWhitelist>>, {did: string}> = (props) => {
+          const {did} = props ?? {};
+
+          return  removeAudienceWhitelist(did,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type RemoveAudienceWhitelistMutationResult = NonNullable<Awaited<ReturnType<typeof removeAudienceWhitelist>>>
+
+    export type RemoveAudienceWhitelistMutationError = ErrorType<unknown>
+
+    /**
+ * @summary Remove an account from the VIP whitelist
+ */
+export const useRemoveAudienceWhitelist = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof removeAudienceWhitelist>>, TError,{did: string}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof removeAudienceWhitelist>>,
+        TError,
+        {did: string},
+        TContext
+      > => {
+      return useMutation(getRemoveAudienceWhitelistMutationOptions(options));
+    }
+
+export const getMineFeedAuthorsUrl = () => {
+
+
+
+
+  return `/api/audience/mine-feed-authors`
+}
+
+/**
+ * @summary Discover top engaging authors inside one of your feeds
+ */
+export const mineFeedAuthors = async (mineFeedAuthorsBody: MineFeedAuthorsBody, options?: RequestInit): Promise<MineFeedAuthors200> => {
+
+  return customFetch<MineFeedAuthors200>(getMineFeedAuthorsUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(mineFeedAuthorsBody)
+  }
+);}
+
+
+
+
+export const getMineFeedAuthorsMutationOptions = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof mineFeedAuthors>>, TError,{data: BodyType<MineFeedAuthorsBody>}, TContext>, request?: SecondParameter<typeof customFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof mineFeedAuthors>>, TError,{data: BodyType<MineFeedAuthorsBody>}, TContext> => {
+
+const mutationKey = ['mineFeedAuthors'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof mineFeedAuthors>>, {data: BodyType<MineFeedAuthorsBody>}> = (props) => {
+          const {data} = props ?? {};
+
+          return  mineFeedAuthors(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type MineFeedAuthorsMutationResult = NonNullable<Awaited<ReturnType<typeof mineFeedAuthors>>>
+    export type MineFeedAuthorsMutationBody = BodyType<MineFeedAuthorsBody>
+    export type MineFeedAuthorsMutationError = ErrorType<unknown>
+
+    /**
+ * @summary Discover top engaging authors inside one of your feeds
+ */
+export const useMineFeedAuthors = <TError = ErrorType<unknown>,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof mineFeedAuthors>>, TError,{data: BodyType<MineFeedAuthorsBody>}, TContext>, request?: SecondParameter<typeof customFetch>}
+ ): UseMutationResult<
+        Awaited<ReturnType<typeof mineFeedAuthors>>,
+        TError,
+        {data: BodyType<MineFeedAuthorsBody>},
+        TContext
+      > => {
+      return useMutation(getMineFeedAuthorsMutationOptions(options));
+    }
+
+export const getGetStarterPackOverlapUrl = (params: GetStarterPackOverlapParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/bluesky/starter-pack-overlap?${stringifiedParams}` : `/api/bluesky/starter-pack-overlap`
+}
+
+/**
+ * @summary Compare shared vs unique members across two Starter Packs or Lists
+ */
+export const getStarterPackOverlap = async (params: GetStarterPackOverlapParams, options?: RequestInit): Promise<StarterPackOverlapResponse> => {
+
+  return customFetch<StarterPackOverlapResponse>(getGetStarterPackOverlapUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetStarterPackOverlapQueryKey = (params?: GetStarterPackOverlapParams,) => {
+    return [
+    `/api/bluesky/starter-pack-overlap`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getGetStarterPackOverlapQueryOptions = <TData = Awaited<ReturnType<typeof getStarterPackOverlap>>, TError = ErrorType<unknown>>(params: GetStarterPackOverlapParams, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getStarterPackOverlap>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetStarterPackOverlapQueryKey(params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getStarterPackOverlap>>> = ({ signal }) => getStarterPackOverlap(params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getStarterPackOverlap>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type GetStarterPackOverlapQueryResult = NonNullable<Awaited<ReturnType<typeof getStarterPackOverlap>>>
+export type GetStarterPackOverlapQueryError = ErrorType<unknown>
+
+
+/**
+ * @summary Compare shared vs unique members across two Starter Packs or Lists
+ */
+
+export function useGetStarterPackOverlap<TData = Awaited<ReturnType<typeof getStarterPackOverlap>>, TError = ErrorType<unknown>>(
+ params: GetStarterPackOverlapParams, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getStarterPackOverlap>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getGetStarterPackOverlapQueryOptions(params,options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getGetBlueskyTrendsUrl = (params?: GetBlueskyTrendsParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/bluesky/trends?${stringifiedParams}` : `/api/bluesky/trends`
+}
+
+/**
+ * @summary Live Bluesky trending topics and popular feed generators
+ */
+export const getBlueskyTrends = async (params?: GetBlueskyTrendsParams, options?: RequestInit): Promise<BlueskyTrendsResponse> => {
+
+  return customFetch<BlueskyTrendsResponse>(getGetBlueskyTrendsUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getGetBlueskyTrendsQueryKey = (params?: GetBlueskyTrendsParams,) => {
+    return [
+    `/api/bluesky/trends`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getGetBlueskyTrendsQueryOptions = <TData = Awaited<ReturnType<typeof getBlueskyTrends>>, TError = ErrorType<unknown>>(params?: GetBlueskyTrendsParams, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getBlueskyTrends>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetBlueskyTrendsQueryKey(params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getBlueskyTrends>>> = ({ signal }) => getBlueskyTrends(params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getBlueskyTrends>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type GetBlueskyTrendsQueryResult = NonNullable<Awaited<ReturnType<typeof getBlueskyTrends>>>
+export type GetBlueskyTrendsQueryError = ErrorType<unknown>
+
+
+/**
+ * @summary Live Bluesky trending topics and popular feed generators
+ */
+
+export function useGetBlueskyTrends<TData = Awaited<ReturnType<typeof getBlueskyTrends>>, TError = ErrorType<unknown>>(
+ params?: GetBlueskyTrendsParams, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof getBlueskyTrends>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getGetBlueskyTrendsQueryOptions(params,options)
+
+  const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
+
+  return withQueryKey(query, queryOptions.queryKey);
+}
+
+
+
+
+
+
+
+export const getInspectBlueskyFeedUrl = (params: InspectBlueskyFeedParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : String(value))
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/bluesky/inspect-feed?${stringifiedParams}` : `/api/bluesky/inspect-feed`
+}
+
+/**
+ * @summary Inspect any public Bluesky feed and extract cloneable keyword ideas
+ */
+export const inspectBlueskyFeed = async (params: InspectBlueskyFeedParams, options?: RequestInit): Promise<InspectBlueskyFeedResponse> => {
+
+  return customFetch<InspectBlueskyFeedResponse>(getInspectBlueskyFeedUrl(params),
+  {
+    ...options,
+    method: 'GET'
+
+
+  }
+);}
+
+
+
+
+
+export const getInspectBlueskyFeedQueryKey = (params?: InspectBlueskyFeedParams,) => {
+    return [
+    `/api/bluesky/inspect-feed`, ...(params ? [params] : [])
+    ] as const;
+    }
+
+
+export const getInspectBlueskyFeedQueryOptions = <TData = Awaited<ReturnType<typeof inspectBlueskyFeed>>, TError = ErrorType<unknown>>(params: InspectBlueskyFeedParams, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof inspectBlueskyFeed>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getInspectBlueskyFeedQueryKey(params);
+
+
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof inspectBlueskyFeed>>> = ({ signal }) => inspectBlueskyFeed(params, { signal, ...requestOptions });
+
+
+
+
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof inspectBlueskyFeed>>, TError, TData> & { queryKey: QueryKey }
+}
+
+export type InspectBlueskyFeedQueryResult = NonNullable<Awaited<ReturnType<typeof inspectBlueskyFeed>>>
+export type InspectBlueskyFeedQueryError = ErrorType<unknown>
+
+
+/**
+ * @summary Inspect any public Bluesky feed and extract cloneable keyword ideas
+ */
+
+export function useInspectBlueskyFeed<TData = Awaited<ReturnType<typeof inspectBlueskyFeed>>, TError = ErrorType<unknown>>(
+ params: InspectBlueskyFeedParams, options?: { query?:UseQueryOptions<Awaited<ReturnType<typeof inspectBlueskyFeed>>, TError, TData>, request?: SecondParameter<typeof customFetch>}
+
+ ):  UseQueryResult<TData, TError> & { queryKey: QueryKey } {
+
+  const queryOptions = getInspectBlueskyFeedQueryOptions(params,options)
 
   const query = useQuery(queryOptions) as  UseQueryResult<TData, TError> & { queryKey: QueryKey };
 

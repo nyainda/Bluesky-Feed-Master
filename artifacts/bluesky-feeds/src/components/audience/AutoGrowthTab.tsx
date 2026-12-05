@@ -1,12 +1,22 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useAddAudienceWhitelist,
+  useListAudienceWhitelist,
+  useListFeeds,
+  useMineFeedAuthors,
+  useRemoveAudienceWhitelist,
+  type MinedAuthor,
+} from "@workspace/api-client-react";
 import { toast } from "sonner";
 import {
   Loader2,
+  Pickaxe,
   Play,
   RefreshCw,
   Search,
   Settings2,
+  Shield,
   Trash2,
   UserPlus,
 } from "lucide-react";
@@ -24,9 +34,11 @@ interface AutoFollowSettings {
   enabled: boolean;
   cap: number;
   markets: string[];
+  customKeywords?: string[];
   minFollowers: number;
   maxFollowers: number;
   minPosts: number;
+  minFollowRatio?: number;
   followbackDays: number;
   totalFollowed: number;
   targetFollowCount: number;
@@ -92,6 +104,17 @@ export default function AutoGrowthTab() {
     Array<{ did: string; handle: string; displayName: string | null; avatar: string | null; followersCount: number }>
   >([]);
   const [searchingActors, setSearchingActors] = useState(false);
+
+  // V3 VIP Whitelist & Feed Author Miner
+  const { data: feeds = [] } = useListFeeds();
+  const { data: whitelistData, refetch: refetchWhitelist } = useListAudienceWhitelist();
+  const addWhitelistMut = useAddAudienceWhitelist();
+  const removeWhitelistMut = useRemoveAudienceWhitelist();
+  const mineMut = useMineFeedAuthors();
+  const [vipActor, setVipActor] = useState("");
+  const [vipReason, setVipReason] = useState("vip");
+  const [mineFeedId, setMineFeedId] = useState<string>("");
+  const [minedAuthors, setMinedAuthors] = useState<MinedAuthor[]>([]);
 
   useEffect(() => {
     if (followRes?.settings && !followForm) setFollowForm(followRes.settings);
@@ -343,6 +366,40 @@ export default function AutoGrowthTab() {
                 </div>
               </div>
 
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+                <div className="sm:col-span-2 space-y-1">
+                  <Label className="text-[11px]">Custom Discovery Keywords (comma-separated)</Label>
+                  <Input
+                    value={(followForm.customKeywords ?? []).join(", ")}
+                    onChange={(e) =>
+                      setFollowForm({
+                        ...followForm,
+                        customKeywords: e.target.value
+                          .split(",")
+                          .map((s) => s.trim())
+                          .filter(Boolean),
+                      })
+                    }
+                    placeholder="cloudflare workers, typescript, atproto"
+                    className="h-8 text-xs"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label className="text-[11px]">Min Follower/Following Ratio</Label>
+                  <Input
+                    type="number"
+                    step={0.1}
+                    min={0}
+                    max={5}
+                    value={followForm.minFollowRatio ?? 0.2}
+                    onChange={(e) =>
+                      setFollowForm({ ...followForm, minFollowRatio: Number(e.target.value) || 0 })
+                    }
+                    className="h-8 font-mono text-xs"
+                  />
+                </div>
+              </div>
+
               <Button onClick={saveFollow} disabled={savingFollow} size="sm" className="gap-1.5">
                 {savingFollow && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                 Save Auto-Follow Rules
@@ -493,6 +550,158 @@ export default function AutoGrowthTab() {
           )}
         </CardContent>
       </Card>
+
+      {/* V3 Feed Author Miner & VIP Whitelist */}
+      <div className="grid gap-6 lg:grid-cols-2">
+        <Card>
+          <CardHeader className="pb-3">
+            <CardTitle className="flex items-center gap-2 text-base">
+              <Pickaxe className="h-4 w-4 text-primary" />
+              Feed Author Miner
+            </CardTitle>
+            <CardDescription>
+              Harvest top engaging creators from your custom feeds who you don&apos;t follow yet.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3 text-xs">
+            <div className="flex flex-wrap gap-2">
+              <select
+                value={mineFeedId}
+                onChange={(e) => setMineFeedId(e.target.value)}
+                className="h-8 flex-1 rounded-md border border-input bg-background px-2 text-xs"
+              >
+                <option value="">Choose feed...</option>
+                {feeds.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.displayName} (/{f.recordName})
+                  </option>
+                ))}
+              </select>
+              <Button
+                size="sm"
+                variant="outline"
+                className="h-8 text-xs"
+                disabled={mineMut.isPending || !mineFeedId}
+                onClick={async () => {
+                  const res = await mineMut.mutateAsync({
+                    data: { feedId: Number(mineFeedId), queueToFollow: false, limit: 15 },
+                  });
+                  setMinedAuthors(res.authors ?? []);
+                  toast.success(`Found ${res.authors?.length ?? 0} non-followed feed creators`);
+                }}
+              >
+                Preview Top Authors
+              </Button>
+              <Button
+                size="sm"
+                className="h-8 text-xs gap-1"
+                disabled={mineMut.isPending || !mineFeedId}
+                onClick={async () => {
+                  const res = await mineMut.mutateAsync({
+                    data: { feedId: Number(mineFeedId), queueToFollow: true, limit: 15 },
+                  });
+                  setMinedAuthors(res.authors ?? []);
+                  toast.success(`Queued ${res.enqueued ?? 0} authors into safe follow drip`);
+                  refetchQueue();
+                }}
+              >
+                Queue Top 15
+              </Button>
+            </div>
+
+            {minedAuthors.length > 0 && (
+              <div className="max-h-48 overflow-y-auto space-y-1.5">
+                {minedAuthors.map((a) => (
+                  <div key={a.did} className="flex items-center justify-between rounded-lg border px-2.5 py-1.5">
+                    <span className="font-mono truncate">@{a.handle}</span>
+                    <span className="text-muted-foreground font-mono text-[11px]">
+                      {formatCompact(a.followersCount ?? 0)} flw · {a.feedEngagement7d ?? 0} eng
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader className="pb-3">
+            <CardTitle className="flex items-center gap-2 text-base">
+              <Shield className="h-4 w-4 text-emerald-500" />
+              VIP Never-Unfollow Whitelist
+            </CardTitle>
+            <CardDescription>
+              Protected handles &amp; DIDs skipped by Auto-Unfollow, Bulk Unfollow, and Non-Follower Cleanup.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-3 text-xs">
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                if (!vipActor.trim()) return;
+                try {
+                  await addWhitelistMut.mutateAsync({
+                    data: { actor: vipActor.trim(), reason: vipReason.trim() || "vip" },
+                  });
+                  toast.success(`Protected @${vipActor.trim()} permanently`);
+                  setVipActor("");
+                  refetchWhitelist();
+                } catch (err) {
+                  toast.error(err instanceof Error ? err.message : "Failed to whitelist VIP");
+                }
+              }}
+              className="flex gap-2"
+            >
+              <Input
+                value={vipActor}
+                onChange={(e) => setVipActor(e.target.value)}
+                placeholder="@handle.bsky.social or did:plc:..."
+                className="h-8 text-xs flex-1"
+              />
+              <Input
+                value={vipReason}
+                onChange={(e) => setVipReason(e.target.value)}
+                placeholder="reason"
+                className="h-8 text-xs w-24"
+              />
+              <Button type="submit" size="sm" disabled={addWhitelistMut.isPending} className="h-8 text-xs">
+                Protect
+              </Button>
+            </form>
+
+            <div className="max-h-48 overflow-y-auto space-y-1.5">
+              {(whitelistData?.items ?? []).length === 0 ? (
+                <p className="text-muted-foreground py-2">No protected VIP accounts yet.</p>
+              ) : (
+                whitelistData!.items!.map((item) => (
+                  <div
+                    key={item.did}
+                    className="flex items-center justify-between rounded-lg border px-2.5 py-1.5"
+                  >
+                    <div className="min-w-0">
+                      <span className="font-mono font-medium">@{item.handle}</span>
+                      <Badge variant="outline" className="ml-2 text-[10px]">
+                        {item.reason}
+                      </Badge>
+                    </div>
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      className="h-6 w-6 text-muted-foreground hover:text-destructive"
+                      onClick={async () => {
+                        await removeWhitelistMut.mutateAsync({ did: item.did! });
+                        refetchWhitelist();
+                      }}
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </Button>
+                  </div>
+                ))
+              )}
+            </div>
+          </CardContent>
+        </Card>
+      </div>
     </div>
   );
 }

@@ -1,13 +1,21 @@
 import { Hono } from "hono";
 import type { Env } from "../index";
-import { getAuthenticatedAgent, getPublicAgent } from "../lib/bsky-session";
+import { getAgentForTenant, getPublicAgent } from "../lib/bsky-session";
 import { getD1BudgetHistory, getFeedStatsCached, refreshFeedStatsCache } from "../lib/d1-metrics";
 import { runIndexer } from "../lib/indexer";
-import { precomputeFeedRankings } from "../lib/feed-ranking";
-import { DEFAULT_FEED_FILTER_CONFIG, parseFeedFilterConfig, type RankingMode } from "../lib/feed-rules";
+import { precomputeFeedRankings, scoreFeedCandidates, type RankingCandidateRow } from "../lib/feed-ranking";
+import {
+  DEFAULT_FEED_FILTER_CONFIG,
+  normalizeRankingMode,
+  parseFeedFilterConfig,
+  type RankingMode,
+} from "../lib/feed-rules";
+import { enqueueFollowItems } from "../lib/scheduled-follow";
 import { syndicatePost } from "../lib/syndication";
+import { getAuthContext, hasScope, type AuthContext, type AuthScope, type HonoAppEnv } from "../middleware/auth";
+import { fetchBlueskyTrendsAndPopularFeeds } from "./explore";
 
-const route = new Hono<{ Bindings: Env }>();
+const route = new Hono<HonoAppEnv>();
 
 interface JsonRpcRequest {
   jsonrpc?: string;
@@ -19,44 +27,48 @@ interface JsonRpcRequest {
 export interface McpToolDef {
   name: string;
   description: string;
+  requiredScope: AuthScope;
   inputSchema: Record<string, unknown>;
 }
 
 export const MCP_TOOLS: McpToolDef[] = [
   {
+    name: "whoami",
+    description: "Inspect the authenticated workspace tenant, Bluesky identity, plan, and token scopes.",
+    requiredScope: "mcp:use",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
     name: "list_feeds",
-    description:
-      "List all custom Bluesky feeds with cached post counts, 1h/24h velocity, ranking mode, and filter config.",
-    inputSchema: {
-      type: "object",
-      properties: {},
-      additionalProperties: false,
-    },
+    description: "List custom Bluesky feeds owned by the active tenant with cached counts, velocity, ranking mode, and filter config.",
+    requiredScope: "feeds:read",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
     name: "create_feed",
-    description: "Create a new custom Bluesky algorithmic feed and optional initial include keywords.",
+    description: "Create a new custom Bluesky algorithmic feed with initial include keywords and ranking mode.",
+    requiredScope: "feeds:write",
     inputSchema: {
       type: "object",
       properties: {
         recordName: { type: "string", description: "URL-safe slug e.g. ai-builders (max 30 chars)" },
         displayName: { type: "string", description: "Human-readable feed title" },
         description: { type: "string", description: "Optional feed description" },
-        rankingMode: { type: "string", enum: ["balanced", "chronological", "velocity", "curated"] },
-        keywords: { type: "array", items: { type: "string" }, description: "Initial include keywords" },
+        rankingMode: { type: "string", enum: ["balanced", "chronological", "velocity", "curated", "gravity", "discussion"] },
+        keywords: { type: "array", items: { type: "string" } },
       },
       required: ["recordName", "displayName"],
     },
   },
   {
     name: "update_feed_rules",
-    description:
-      "Update a feed's rankingMode and filter rules (excludeKeywords, langs, mediaOnly, excludeReplies, minChars, minLikes, minAuthorScore, allowedAuthors, blockedAuthors).",
+    description: "Update a feed's rankingMode, filter rules (domains, regex, minWords, maxHashtags, author cap, pinnedPostUris), and include keywords.",
+    requiredScope: "feeds:write",
     inputSchema: {
       type: "object",
       properties: {
-        feedId: { type: "integer", description: "Feed ID" },
-        rankingMode: { type: "string", enum: ["balanced", "chronological", "velocity", "curated"] },
+        feedId: { type: "integer" },
+        rankingMode: { type: "string", enum: ["balanced", "chronological", "velocity", "curated", "gravity", "discussion"] },
         filterConfig: { type: "object" },
         includeKeywords: { type: "array", items: { type: "string" } },
       },
@@ -64,8 +76,24 @@ export const MCP_TOOLS: McpToolDef[] = [
     },
   },
   {
+    name: "simulate_feed_ranking",
+    description: "Dry-run a feed ranking configuration against top 60 candidates without writing to D1, returning score breakdown explanations.",
+    requiredScope: "feeds:read",
+    inputSchema: {
+      type: "object",
+      properties: {
+        feedId: { type: "integer" },
+        rankingMode: { type: "string", enum: ["balanced", "chronological", "velocity", "curated", "gravity", "discussion"] },
+        filterConfig: { type: "object" },
+        limit: { type: "integer", minimum: 1, maximum: 50, default: 15 },
+      },
+      required: ["feedId"],
+    },
+  },
+  {
     name: "query_feed_posts",
     description: "Query ranked skeleton or recent indexed posts for a feed without full-table scans.",
+    requiredScope: "feeds:read",
     inputSchema: {
       type: "object",
       properties: {
@@ -80,6 +108,7 @@ export const MCP_TOOLS: McpToolDef[] = [
   {
     name: "trigger_feed_refresh",
     description: "Run an immediate search index pass and recompute pre-ranked feed skeletons.",
+    requiredScope: "feeds:write",
     inputSchema: {
       type: "object",
       properties: {
@@ -89,8 +118,8 @@ export const MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: "get_d1_budget",
-    description:
-      "Inspect Cloudflare D1 free-tier budget telemetry (5M rows_read/day, 100K rows_written/day), cron tick health, and Jetstream cursor lag.",
+    description: "Inspect Cloudflare D1 daily rows_read/written vs free-tier limits, cron tick health, and Jetstream cursor lag.",
+    requiredScope: "mcp:use",
     inputSchema: {
       type: "object",
       properties: {
@@ -100,88 +129,193 @@ export const MCP_TOOLS: McpToolDef[] = [
   },
   {
     name: "get_feed_analytics",
-    description:
-      "Get top authors, interaction telemetry (sendInteractions show/like/repost/less), and keyword suggestions for a feed.",
+    description: "Get top authors, interaction telemetry (sendInteractions), and engagement summary for a feed.",
+    requiredScope: "feeds:read",
     inputSchema: {
       type: "object",
-      properties: {
-        feedId: { type: "integer" },
-      },
+      properties: { feedId: { type: "integer" } },
       required: ["feedId"],
     },
   },
   {
+    name: "discover_bluesky_trends",
+    description: "Fetch live Bluesky trending topics and popular feed generators for feed ideation and cloning.",
+    requiredScope: "mcp:use",
+    inputSchema: {
+      type: "object",
+      properties: { limit: { type: "integer", minimum: 1, maximum: 25, default: 12 } },
+    },
+  },
+  {
     name: "compose_bluesky_post",
-    description: "Publish a single post or thread directly to Bluesky (with facets & auto-syndication).",
+    description: "Publish a single post or thread directly to Bluesky with optional langs, external link card, quote post, threadgate reply limits, and postgate quote controls.",
+    requiredScope: "posts:write",
     inputSchema: {
       type: "object",
       properties: {
-        text: { type: "string", description: "Primary post text" },
+        text: { type: "string" },
         threadParts: { type: "array", items: { type: "string" } },
         langs: { type: "array", items: { type: "string" } },
+        threadgate: { type: "string", enum: ["everyone", "mentioned", "following", "nobody"] },
+        disableQuotes: { type: "boolean" },
+        externalCard: {
+          type: "object",
+          properties: {
+            uri: { type: "string" },
+            title: { type: "string" },
+            description: { type: "string" },
+          },
+          required: ["uri", "title"],
+        },
       },
       required: ["text"],
     },
   },
   {
     name: "schedule_bluesky_post",
-    description: "Schedule a post or thread in D1 scheduled_posts for automated publishing at scheduledAt (ISO timestamp).",
+    description: "Schedule a post or thread in D1 scheduled_posts for automated future publishing.",
+    requiredScope: "posts:write",
     inputSchema: {
       type: "object",
       properties: {
         text: { type: "string" },
         threadParts: { type: "array", items: { type: "string" } },
-        scheduledAt: { type: "string", description: "ISO 8601 UTC timestamp" },
+        scheduledAt: { type: "string" },
       },
       required: ["text", "scheduledAt"],
     },
   },
   {
     name: "inspect_starter_pack_or_list",
-    description:
-      "Resolve a Bluesky Starter Pack or List AT URI into member DIDs/handles, and optionally import members into a feed's allowlist.",
+    description: "Resolve a Bluesky Starter Pack or List URI into members and optionally sync them into a feed's allowlist.",
+    requiredScope: "feeds:write",
     inputSchema: {
       type: "object",
       properties: {
-        uri: { type: "string", description: "at:// URI of a Bluesky starter pack or list" },
-        importToFeedId: { type: "integer", description: "Optional feed ID to sync members into allowedAuthors" },
+        uri: { type: "string" },
+        importToFeedId: { type: "integer" },
       },
       required: ["uri"],
     },
   },
   {
-    name: "get_audience_pulse",
-    description: "Get live Bluesky account profile counts, latest follower snapshot deltas, and follow/unfollow queue stats.",
+    name: "create_starter_pack",
+    description: "Publish a new Bluesky Starter Pack backed by a list of up to 50 member DIDs and optional linked feeds.",
+    requiredScope: "audience:write",
     inputSchema: {
       type: "object",
-      properties: {},
-      additionalProperties: false,
+      properties: {
+        name: { type: "string" },
+        description: { type: "string" },
+        memberDids: { type: "array", items: { type: "string" } },
+        feedUris: { type: "array", items: { type: "string" } },
+      },
+      required: ["name", "memberDids"],
     },
+  },
+  {
+    name: "queue_feed_authors_to_follow",
+    description: "Mine top active authors from one of your custom feeds and queue unfollowed accounts into Auto-Follow.",
+    requiredScope: "audience:write",
+    inputSchema: {
+      type: "object",
+      properties: {
+        feedId: { type: "integer" },
+        limit: { type: "integer", minimum: 1, maximum: 25, default: 15 },
+      },
+      required: ["feedId"],
+    },
+  },
+  {
+    name: "get_audience_pulse",
+    description: "Get publisher account follower stats, latest snapshots, and follow/unfollow queue counts.",
+    requiredScope: "mcp:use",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
 ];
 
-async function executeMcpTool(
+const TOOL_MAP = new Map(MCP_TOOLS.map((t) => [t.name, t]));
+
+async function assertFeedAccess(env: Env, feedId: number, auth: AuthContext) {
+  const row = await env.DB.prepare(
+    `SELECT id, tenant_id, record_name, display_name, ranking_mode, filter_config_json
+     FROM feeds WHERE id = ?`,
+  )
+    .bind(feedId)
+    .first<{
+      id: number;
+      tenant_id: string | null;
+      record_name: string;
+      display_name: string;
+      ranking_mode: string;
+      filter_config_json: string;
+    }>();
+  if (!row) throw new Error(`Feed ${feedId} not found`);
+  if (auth.role !== "owner" && (row.tenant_id || "default") !== auth.tenantId) {
+    throw new Error(`Feed ${feedId} does not belong to tenant ${auth.slug}`);
+  }
+  return row;
+}
+
+export async function executeMcpTool(
   env: Env,
   name: string,
   args: Record<string, unknown> = {},
+  auth: AuthContext = {
+    authenticated: false,
+    tenantId: "default",
+    slug: "owner",
+    role: "owner",
+    plan: "pro",
+    displayName: "Workspace Owner",
+    authMethod: "open_default",
+    scopes: ["*"],
+  },
 ): Promise<unknown> {
+  const def = TOOL_MAP.get(name);
+  if (!def) throw new Error(`Unknown MCP tool: ${name}`);
+  if (!hasScope(auth, def.requiredScope)) {
+    throw new Error(`Insufficient scope: tool "${name}" requires scope "${def.requiredScope}"`);
+  }
+
   switch (name) {
+    case "whoami":
+      return {
+        authenticated: auth.authenticated,
+        authMethod: auth.authMethod,
+        tenantId: auth.tenantId,
+        slug: auth.slug,
+        role: auth.role,
+        plan: auth.plan,
+        scopes: auth.scopes,
+      };
+
     case "list_feeds": {
       const [feedsRes, stats] = await Promise.all([
-        env.DB.prepare(
-          `SELECT id, record_name, display_name, description, is_active, ranking_mode, filter_config_json, published_at, updated_at
-           FROM feeds ORDER BY id ASC`,
-        ).all<{
-          id: number;
-          record_name: string;
-          display_name: string;
-          description: string | null;
-          is_active: number;
-          ranking_mode: string;
-          filter_config_json: string;
-          published_at: string | null;
-          updated_at: string;
-        }>(),
+        (auth.role === "owner" && auth.tenantId === "default"
+          ? env.DB.prepare(
+              `SELECT id, tenant_id, record_name, display_name, description, is_active, ranking_mode, filter_config_json, published_at, updated_at
+               FROM feeds ORDER BY id ASC`,
+            ).all()
+          : env.DB.prepare(
+              `SELECT id, tenant_id, record_name, display_name, description, is_active, ranking_mode, filter_config_json, published_at, updated_at
+               FROM feeds WHERE tenant_id = ? ORDER BY id ASC`,
+            )
+              .bind(auth.tenantId)
+              .all()) as Promise<
+          D1Result<{
+            id: number;
+            tenant_id: string | null;
+            record_name: string;
+            display_name: string;
+            description: string | null;
+            is_active: number;
+            ranking_mode: string;
+            filter_config_json: string;
+            published_at: string | null;
+            updated_at: string;
+          }>
+        >,
         getFeedStatsCached(env),
       ]);
       const byId = new Map(stats.map((s) => [s.feedId, s]));
@@ -189,11 +323,12 @@ async function executeMcpTool(
         const s = byId.get(f.id);
         return {
           id: f.id,
+          tenantId: f.tenant_id || "default",
           recordName: f.record_name,
           displayName: f.display_name,
           description: f.description,
           isActive: Boolean(f.is_active),
-          rankingMode: (f.ranking_mode || "balanced") as RankingMode,
+          rankingMode: normalizeRankingMode(f.ranking_mode),
           filterConfig: parseFeedFilterConfig(f.filter_config_json),
           publishedAt: f.published_at,
           postCount: s?.postCount ?? 0,
@@ -208,26 +343,27 @@ async function executeMcpTool(
       const recordName = String(args.recordName ?? "").trim().toLowerCase().replace(/[^a-z0-9-]/g, "");
       const displayName = String(args.displayName ?? "").trim();
       const description = args.description ? String(args.description).trim() : null;
-      const rankingMode = String(args.rankingMode ?? "balanced") as RankingMode;
+      const rankingMode = normalizeRankingMode(args.rankingMode);
       if (!recordName || !displayName) throw new Error("recordName and displayName are required");
 
       const inserted = await env.DB.prepare(
-        `INSERT INTO feeds (record_name, display_name, description, ranking_mode, filter_config_json)
-         VALUES (?, ?, ?, ?, ?)
-         RETURNING id, record_name, display_name, ranking_mode`,
+        `INSERT INTO feeds (tenant_id, record_name, display_name, description, ranking_mode, filter_config_json)
+         VALUES (?, ?, ?, ?, ?, ?)
+         RETURNING id, tenant_id, record_name, display_name, ranking_mode`,
       )
-        .bind(recordName, displayName, description, rankingMode, JSON.stringify(DEFAULT_FEED_FILTER_CONFIG))
-        .first<{ id: number; record_name: string; display_name: string; ranking_mode: string }>();
+        .bind(auth.tenantId, recordName, displayName, description, rankingMode, JSON.stringify(DEFAULT_FEED_FILTER_CONFIG))
+        .first<{ id: number; tenant_id: string; record_name: string; display_name: string; ranking_mode: string }>();
 
       const kws = Array.isArray(args.keywords) ? args.keywords.map((k) => String(k).trim()).filter(Boolean) : [];
       if (inserted && kws.length > 0) {
-        const stmts = kws.map((kw) =>
-          env.DB.prepare("INSERT INTO keywords (feed_id, keyword, kind) VALUES (?, ?, 'include')").bind(
-            inserted.id,
-            kw,
+        await env.DB.batch(
+          kws.map((kw) =>
+            env.DB.prepare("INSERT INTO keywords (feed_id, keyword, kind) VALUES (?, ?, 'include')").bind(
+              inserted.id,
+              kw,
+            ),
           ),
         );
-        await env.DB.batch(stmts);
       }
       await refreshFeedStatsCache(env);
       return { ok: true, feed: inserted, addedKeywords: kws };
@@ -236,14 +372,11 @@ async function executeMcpTool(
     case "update_feed_rules": {
       const feedId = Number(args.feedId);
       if (!Number.isFinite(feedId) || feedId <= 0) throw new Error("Valid feedId is required");
-      const current = await env.DB.prepare(
-        "SELECT ranking_mode, filter_config_json FROM feeds WHERE id = ?",
-      )
-        .bind(feedId)
-        .first<{ ranking_mode: string; filter_config_json: string }>();
-      if (!current) throw new Error(`Feed ${feedId} not found`);
+      const current = await assertFeedAccess(env, feedId, auth);
 
-      const nextMode = args.rankingMode ? String(args.rankingMode) : current.ranking_mode;
+      const nextMode = args.rankingMode
+        ? normalizeRankingMode(args.rankingMode)
+        : normalizeRankingMode(current.ranking_mode);
       const mergedConfig = parseFeedFilterConfig(
         JSON.stringify({
           ...parseFeedFilterConfig(current.filter_config_json),
@@ -276,16 +409,52 @@ async function executeMcpTool(
       return { ok: true, feedId, rankingMode: nextMode, filterConfig: mergedConfig };
     }
 
+    case "simulate_feed_ranking": {
+      const feedId = Number(args.feedId);
+      const feed = await assertFeedAccess(env, feedId, auth);
+      const mode = normalizeRankingMode(args.rankingMode ?? feed.ranking_mode);
+      const cfg = parseFeedFilterConfig(
+        JSON.stringify({
+          ...parseFeedFilterConfig(feed.filter_config_json),
+          ...(typeof args.filterConfig === "object" && args.filterConfig ? args.filterConfig : {}),
+        }),
+      );
+      const limit = Math.min(Math.max(Number(args.limit ?? 15), 1), 50);
+      const cutoffIso = new Date(Date.now() - 72 * 3_600_000).toISOString();
+      const res = await env.DB.prepare(
+        `SELECT p.uri, p.author, p.text, p.indexed_at, p.likes, p.reposts, p.replies, p.quotes,
+                COALESCE(p.has_media, 0) AS has_media, COALESCE(p.has_alt_text, 0) AS has_alt_text,
+                COALESCE(p.hashtag_count, 0) AS hashtag_count, a.score AS author_score
+         FROM post_tags pt
+         JOIN indexed_posts p ON p.uri = pt.uri
+         LEFT JOIN author_scores a ON a.did = p.author
+         WHERE pt.tag = ? AND pt.indexed_at >= ?
+         ORDER BY pt.indexed_at DESC
+         LIMIT 60`,
+      )
+        .bind(feed.record_name, cutoffIso)
+        .all<RankingCandidateRow>();
+
+      const scored = scoreFeedCandidates(res.results ?? [], mode, cfg, new Map())
+        .slice(0, limit)
+        .map((r) => ({
+          rank: r.rank,
+          uri: r.post.uri,
+          author: r.post.author,
+          text: r.post.text.slice(0, 180),
+          finalScore: Number(r.finalScore.toFixed(4)),
+          reason: r.breakdown.reasonSummary,
+          breakdown: r.breakdown,
+        }));
+      return { feedId, mode, simulatedCount: scored.length, posts: scored };
+    }
+
     case "query_feed_posts": {
       const feedId = Number(args.feedId);
+      const feed = await assertFeedAccess(env, feedId, auth);
       const mode = args.mode === "recent" ? "recent" : "ranked";
       const limit = Math.min(Math.max(Number(args.limit ?? 20), 1), 50);
       const search = typeof args.search === "string" ? args.search.trim() : "";
-
-      const feed = await env.DB.prepare("SELECT id, record_name, display_name FROM feeds WHERE id = ?")
-        .bind(feedId)
-        .first<{ id: number; record_name: string; display_name: string }>();
-      if (!feed) throw new Error(`Feed ${feedId} not found`);
 
       if (mode === "ranked") {
         const rows = await env.DB.prepare(
@@ -331,7 +500,7 @@ async function executeMcpTool(
       const [budget, kvRows] = await Promise.all([
         getD1BudgetHistory(env, days),
         env.DB.prepare(
-          `SELECT key, value FROM cron_settings WHERE key IN ('last_cron_tick','jetstream_last_run','jetstream_last_indexed','jetstream_last_events')`,
+          `SELECT key, value FROM cron_settings WHERE key IN ('last_cron_tick','cron_last_slot','jetstream_last_run','jetstream_last_indexed','jetstream_last_events')`,
         ).all<{ key: string; value: string }>(),
       ]);
       const kv: Record<string, string> = {};
@@ -341,10 +510,7 @@ async function executeMcpTool(
 
     case "get_feed_analytics": {
       const feedId = Number(args.feedId);
-      const feed = await env.DB.prepare("SELECT id, record_name, display_name FROM feeds WHERE id = ?")
-        .bind(feedId)
-        .first<{ id: number; record_name: string; display_name: string }>();
-      if (!feed) throw new Error(`Feed ${feedId} not found`);
+      const feed = await assertFeedAccess(env, feedId, auth);
       const feedUri = env.FEEDGEN_PUBLISHER_DID
         ? `at://${env.FEEDGEN_PUBLISHER_DID}/app.bsky.feed.generator/${feed.record_name}`
         : "";
@@ -375,6 +541,11 @@ async function executeMcpTool(
       };
     }
 
+    case "discover_bluesky_trends": {
+      const limit = Math.min(Math.max(Number(args.limit ?? 12), 1), 25);
+      return await fetchBlueskyTrendsAndPopularFeeds(limit);
+    }
+
     case "compose_bluesky_post": {
       const text = String(args.text ?? "").trim();
       if (!text) throw new Error("text is required");
@@ -382,24 +553,73 @@ async function executeMcpTool(
         ? args.threadParts.map((t) => String(t).trim()).filter(Boolean)
         : [];
       const langs = Array.isArray(args.langs) ? args.langs.map(String).slice(0, 3) : undefined;
+      const extCard = args.externalCard as { uri?: string; title?: string; description?: string } | undefined;
 
       const { RichText } = await import("@atproto/api");
-      const agent = await getAuthenticatedAgent(env);
+      const agent = await getAgentForTenant(env, auth.tenantId);
       const allTexts = [text, ...threadParts];
       let replyRef: { root: { uri: string; cid: string }; parent: { uri: string; cid: string } } | undefined;
       let rootRef: { uri: string; cid: string } | undefined;
       const uris: string[] = [];
 
-      for (const itemText of allTexts) {
-        const rt = new RichText({ text: itemText });
+      const embed =
+        extCard?.uri && /^https?:\/\//.test(extCard.uri)
+          ? {
+              $type: "app.bsky.embed.external",
+              external: {
+                uri: extCard.uri,
+                title: extCard.title || extCard.uri,
+                description: extCard.description || "",
+              },
+            }
+          : undefined;
+
+      for (let i = 0; i < allTexts.length; i++) {
+        const rt = new RichText({ text: allTexts[i] });
         await rt.detectFacets(agent);
-        const res = await agent.post({ text: rt.text, facets: rt.facets, reply: replyRef, langs });
+        const res = await agent.post({
+          text: rt.text,
+          facets: rt.facets,
+          reply: replyRef,
+          langs,
+          ...(i === 0 && embed ? { embed: embed as never } : {}),
+        });
         uris.push(res.uri);
         if (!rootRef) rootRef = { uri: res.uri, cid: res.cid };
         replyRef = { root: rootRef, parent: { uri: res.uri, cid: res.cid } };
       }
 
-      if (rootRef?.uri) {
+      if (rootRef?.uri && agent.session?.did) {
+        const rkey = rootRef.uri.split("/").pop() || "";
+        const tg = String(args.threadgate ?? "everyone");
+        if (tg !== "everyone" && rkey) {
+          const allow: Array<Record<string, unknown>> = [];
+          if (tg === "mentioned") allow.push({ $type: "app.bsky.feed.threadgate#mentionRule" });
+          else if (tg === "following") allow.push({ $type: "app.bsky.feed.threadgate#followingRule" });
+          await agent.com.atproto.repo
+            .putRecord({
+              repo: agent.session.did,
+              collection: "app.bsky.feed.threadgate",
+              rkey,
+              record: { $type: "app.bsky.feed.threadgate", post: rootRef.uri, allow, createdAt: new Date().toISOString() },
+            })
+            .catch(() => {});
+        }
+        if (args.disableQuotes && rkey) {
+          await agent.com.atproto.repo
+            .putRecord({
+              repo: agent.session.did,
+              collection: "app.bsky.feed.postgate",
+              rkey,
+              record: {
+                $type: "app.bsky.feed.postgate",
+                post: rootRef.uri,
+                embeddingRules: [{ $type: "app.bsky.feed.postgate#disableRule" }],
+                createdAt: new Date().toISOString(),
+              },
+            })
+            .catch(() => {});
+        }
         await syndicatePost(env, rootRef.uri, text).catch(() => {});
       }
       return { ok: true, uri: rootRef?.uri ?? null, uris };
@@ -413,11 +633,12 @@ async function executeMcpTool(
         ? args.threadParts.map((t) => String(t).trim()).filter(Boolean)
         : [];
       const inserted = await env.DB.prepare(
-        `INSERT INTO scheduled_posts (text, thread_parts, is_thread, scheduled_at, status)
-         VALUES (?, ?, ?, ?, 'pending')
+        `INSERT INTO scheduled_posts (tenant_id, text, thread_parts, is_thread, scheduled_at, status)
+         VALUES (?, ?, ?, ?, ?, 'pending')
          RETURNING id, status, scheduled_at`,
       )
         .bind(
+          auth.tenantId,
           text,
           threadParts.length > 0 ? JSON.stringify(threadParts) : null,
           threadParts.length > 0 ? 1 : 0,
@@ -450,22 +671,105 @@ async function executeMcpTool(
       const targetFeedId = Number(args.importToFeedId);
       let syncedFeedId: number | null = null;
       if (Number.isFinite(targetFeedId) && targetFeedId > 0) {
-        const f = await env.DB.prepare("SELECT filter_config_json FROM feeds WHERE id = ?")
-          .bind(targetFeedId)
-          .first<{ filter_config_json: string }>();
-        if (f) {
-          const cfg = parseFeedFilterConfig(f.filter_config_json);
-          cfg.allowedAuthors = [...new Set([...cfg.allowedAuthors, ...dids])];
-          cfg.sourceLists = [...new Set([...cfg.sourceLists, listUri])];
-          await env.DB.prepare(
-            "UPDATE feeds SET filter_config_json = ?, updated_at = datetime('now') WHERE id = ?",
-          )
-            .bind(JSON.stringify(cfg), targetFeedId)
-            .run();
-          syncedFeedId = targetFeedId;
-        }
+        const f = await assertFeedAccess(env, targetFeedId, auth);
+        const cfg = parseFeedFilterConfig(f.filter_config_json);
+        cfg.allowedAuthors = [...new Set([...cfg.allowedAuthors, ...dids])];
+        cfg.sourceLists = [...new Set([...cfg.sourceLists, listUri])];
+        await env.DB.prepare(
+          "UPDATE feeds SET filter_config_json = ?, updated_at = datetime('now') WHERE id = ?",
+        )
+          .bind(JSON.stringify(cfg), targetFeedId)
+          .run();
+        syncedFeedId = targetFeedId;
       }
       return { uri, listUri, title, memberCount: members.length, members, syncedFeedId };
+    }
+
+    case "create_starter_pack": {
+      const name = String(args.name ?? "").trim();
+      const memberDids = Array.isArray(args.memberDids)
+        ? [...new Set(args.memberDids.map(String).filter((d) => d.startsWith("did:")))].slice(0, 50)
+        : [];
+      if (!name || memberDids.length === 0) {
+        throw new Error("name and at least one member DID are required");
+      }
+      const agent = await getAgentForTenant(env, auth.tenantId);
+      const repoDid = agent.session?.did;
+      if (!repoDid) throw new Error("Unable to resolve Bluesky repo DID");
+      const nowIso = new Date().toISOString();
+
+      const listRes = await agent.com.atproto.repo.createRecord({
+        repo: repoDid,
+        collection: "app.bsky.graph.list",
+        record: {
+          $type: "app.bsky.graph.list",
+          purpose: "app.bsky.graph.defs#referencelist",
+          name,
+          description: args.description ? String(args.description).trim() : undefined,
+          createdAt: nowIso,
+        },
+      });
+
+      for (let i = 0; i < memberDids.length; i += 25) {
+        await agent.com.atproto.repo.applyWrites({
+          repo: repoDid,
+          writes: memberDids.slice(i, i + 25).map((did) => ({
+            $type: "com.atproto.repo.applyWrites#create",
+            collection: "app.bsky.graph.listitem",
+            value: { $type: "app.bsky.graph.listitem", subject: did, list: listRes.data.uri, createdAt: nowIso },
+          })),
+        });
+      }
+
+      const feeds = Array.isArray(args.feedUris)
+        ? args.feedUris.map(String).filter((u) => u.startsWith("at://")).slice(0, 3).map((uri) => ({ uri }))
+        : undefined;
+
+      const spRes = await agent.com.atproto.repo.createRecord({
+        repo: repoDid,
+        collection: "app.bsky.graph.starterpack",
+        record: {
+          $type: "app.bsky.graph.starterpack",
+          name,
+          description: args.description ? String(args.description).trim() : undefined,
+          list: listRes.data.uri,
+          feeds: feeds && feeds.length > 0 ? feeds : undefined,
+          createdAt: nowIso,
+        },
+      });
+      return { ok: true, uri: spRes.data.uri, listUri: listRes.data.uri, memberCount: memberDids.length };
+    }
+
+    case "queue_feed_authors_to_follow": {
+      const feedId = Number(args.feedId);
+      const feed = await assertFeedAccess(env, feedId, auth);
+      const limit = Math.min(Math.max(Number(args.limit ?? 15), 1), 25);
+      const since7d = new Date(Date.now() - 7 * 86_400_000).toISOString();
+
+      const res = await env.DB.prepare(
+        `SELECT p.author AS did FROM post_tags pt
+         JOIN indexed_posts p ON p.uri = pt.uri
+         WHERE pt.tag = ? AND pt.indexed_at >= ?
+         GROUP BY p.author ORDER BY SUM(p.likes + p.reposts) DESC LIMIT ?`,
+      )
+        .bind(feed.record_name, since7d, limit)
+        .all<{ did: string }>();
+
+      const dids = (res.results ?? []).map((r) => r.did).filter((d) => d.startsWith("did:"));
+      if (dids.length === 0) return { ok: true, enqueued: 0, skipped: 0 };
+      const agent = await getAgentForTenant(env, auth.tenantId);
+      const profRes = await agent.getProfiles({ actors: dids });
+      const items = profRes.data.profiles
+        .filter((p) => p.did !== agent.session?.did && !p.viewer?.following)
+        .map((p) => ({
+          did: p.did,
+          handle: p.handle,
+          followersCount: p.followersCount ?? 0,
+          market: `feed:${feed.record_name}`,
+        }));
+
+      const qRes = await enqueueFollowItems(env, items);
+      return { ok: true, discovered: items.length, ...qRes };
     }
 
     case "get_audience_pulse": {
@@ -481,7 +785,7 @@ async function executeMcpTool(
           .catch(() => ({ results: [] })),
       ]);
       return {
-        handle: env.BLUESKY_HANDLE || null,
+        tenant: auth.slug,
         snapshots: snapRes.results ?? [],
         followQueue: followQRes.results ?? [],
         unfollowQueue: unfollowQRes.results ?? [],
@@ -493,13 +797,27 @@ async function executeMcpTool(
   }
 }
 
-export async function handleJsonRpcMessage(env: Env, msg: JsonRpcRequest) {
+export async function handleJsonRpcMessage(
+  env: Env,
+  msg: JsonRpcRequest,
+  auth?: AuthContext,
+) {
   const { id, method, params = {} } = msg;
 
-  // Notifications without an id require no JSON-RPC response object
   if (method === "notifications/initialized" && (id === undefined || id === null)) {
     return null;
   }
+
+  const effectiveAuth: AuthContext = auth ?? {
+    authenticated: false,
+    tenantId: "default",
+    slug: "owner",
+    role: "owner",
+    plan: "pro",
+    displayName: "Workspace Owner",
+    authMethod: "open_default",
+    scopes: ["*"],
+  };
 
   try {
     let result: unknown;
@@ -507,7 +825,7 @@ export async function handleJsonRpcMessage(env: Env, msg: JsonRpcRequest) {
       case "initialize":
         result = {
           protocolVersion: "2025-03-26",
-          serverInfo: { name: "feedforge-mcp", version: "2.0.0" },
+          serverInfo: { name: "feedforge-mcp", version: "3.0.0" },
           capabilities: {
             tools: { listChanged: false },
             resources: { listChanged: false },
@@ -519,13 +837,19 @@ export async function handleJsonRpcMessage(env: Env, msg: JsonRpcRequest) {
         result = {};
         break;
       case "tools/list":
-        result = { tools: MCP_TOOLS };
+        result = {
+          tools: MCP_TOOLS.map((t) => ({
+            name: t.name,
+            description: t.description,
+            inputSchema: t.inputSchema,
+          })),
+        };
         break;
       case "tools/call": {
         const toolName = String(params.name ?? "");
         const toolArgs = (params.arguments as Record<string, unknown> | undefined) ?? {};
         try {
-          const data = await executeMcpTool(env, toolName, toolArgs);
+          const data = await executeMcpTool(env, toolName, toolArgs, effectiveAuth);
           result = {
             content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
             isError: false,
@@ -550,7 +874,7 @@ export async function handleJsonRpcMessage(env: Env, msg: JsonRpcRequest) {
               uri: "feedforge://system/overview",
               name: "FeedForge System Overview",
               mimeType: "application/json",
-              description: "Current feeds, stats cache, and active rules",
+              description: "Tenant custom feeds, rules, and stats cache",
             },
             {
               uri: "feedforge://d1/budget",
@@ -569,7 +893,7 @@ export async function handleJsonRpcMessage(env: Env, msg: JsonRpcRequest) {
             contents: [{ uri, mimeType: "application/json", text: JSON.stringify(budget, null, 2) }],
           };
         } else {
-          const feeds = await executeMcpTool(env, "list_feeds", {});
+          const feeds = await executeMcpTool(env, "list_feeds", {}, effectiveAuth);
           result = {
             contents: [{ uri, mimeType: "application/json", text: JSON.stringify({ feeds }, null, 2) }],
           };
@@ -600,14 +924,20 @@ export async function handleJsonRpcMessage(env: Env, msg: JsonRpcRequest) {
 route.get("/mcp", (c) =>
   c.json({
     name: "feedforge-mcp",
-    version: "2.0.0",
+    version: "3.0.0",
     transport: "streamable-http",
     endpoint: "/mcp",
-    tools: MCP_TOOLS.map((t) => ({ name: t.name, description: t.description })),
+    oauthProtectedResource: `${new URL(c.req.url).origin}/.well-known/oauth-protected-resource`,
+    tools: MCP_TOOLS.map((t) => ({ name: t.name, description: t.description, scope: t.requiredScope })),
   }),
 );
 
 route.post("/mcp", async (c) => {
+  const auth = getAuthContext(c);
+  if (!hasScope(auth, "mcp:use")) {
+    return c.json({ error: "insufficient_scope", message: "mcp:use scope required" }, 403);
+  }
+
   let payload: unknown;
   try {
     payload = await c.req.json();
@@ -620,13 +950,13 @@ route.post("/mcp", async (c) => {
 
   if (Array.isArray(payload)) {
     const responses = (
-      await Promise.all(payload.map((item) => handleJsonRpcMessage(c.env, item as JsonRpcRequest)))
+      await Promise.all(payload.map((item) => handleJsonRpcMessage(c.env, item as JsonRpcRequest, auth)))
     ).filter(Boolean);
     if (responses.length === 0) return c.body(null, 202);
     return c.json(responses);
   }
 
-  const response = await handleJsonRpcMessage(c.env, payload as JsonRpcRequest);
+  const response = await handleJsonRpcMessage(c.env, payload as JsonRpcRequest, auth);
   if (!response) return c.body(null, 202);
   return c.json(response);
 });
@@ -634,20 +964,28 @@ route.post("/mcp", async (c) => {
 route.get("/api/mcp/info", (c) => {
   const origin = new URL(c.req.url).origin;
   const endpoint = `${origin}/mcp`;
-  const requiresApiKey = Boolean(c.env.ADMIN_API_KEY?.trim());
+  const auth = getAuthContext(c);
+  const requiresApiKey = Boolean(c.env.ADMIN_API_KEY?.trim()) || auth.authenticated;
   return c.json({
     name: "feedforge-mcp",
-    version: "2.0.0",
+    version: "3.0.0",
     protocolVersion: "2025-03-26",
     transport: "streamable-http",
     endpoint,
+    oauthProtectedResource: `${origin}/.well-known/oauth-protected-resource`,
+    oauthAuthorizationServer: `${origin}/.well-known/oauth-authorization-server`,
     requiresApiKey,
-    tools: MCP_TOOLS,
+    tools: MCP_TOOLS.map((t) => ({
+      name: t.name,
+      description: t.description,
+      scope: t.requiredScope,
+      inputSchema: t.inputSchema,
+    })),
     clientConfigExample: {
       mcpServers: {
         feedforge: {
           url: endpoint,
-          headers: requiresApiKey ? { Authorization: "Bearer <YOUR_ADMIN_API_KEY>" } : {},
+          headers: { Authorization: "Bearer <YOUR_FEEDFORGE_MCP_TOKEN>" },
         },
       },
     },

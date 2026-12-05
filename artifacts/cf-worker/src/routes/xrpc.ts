@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { eq, asc, gt, and } from "drizzle-orm";
 import { createDb, feedsTable, feedRankedPostsTable } from "../db";
 import { recordD1Meta } from "../lib/d1-metrics";
+import { normalizeRankingMode, parseFeedFilterConfig } from "../lib/feed-rules";
 import type { Env } from "../index";
 
 const route = new Hono<{ Bindings: Env }>();
@@ -74,8 +75,15 @@ route.get("/xrpc/app.bsky.feed.getFeedSkeleton", async (c) => {
     let nextCursor: string | undefined;
 
     if (!cursor) {
-      // First page: hybrid recent-first (from post_tags index, reads ≤10 rows) + precomputed ranked posts
-      const RECENT_SLOTS = feed.rankingMode === "chronological" ? limit : Math.min(10, limit);
+      const mode = normalizeRankingMode(feed.rankingMode);
+      const filterConfig = parseFeedFilterConfig(feed.filterConfigJson);
+      const pinnedItems: SkeletonItem[] = (filterConfig.pinnedPostUris ?? [])
+        .slice(0, 3)
+        .map((uri) => ({ post: uri, feedContext: `${feed.recordName}:pinned` }));
+      const pinnedSet = new Set(pinnedItems.map((p) => p.post));
+
+      // First page: pinned posts + hybrid recent-first (from post_tags index) + precomputed ranked posts
+      const RECENT_SLOTS = mode === "chronological" ? limit : Math.min(8, limit);
 
       const recentRes = await c.env.DB.prepare(
         `SELECT uri FROM post_tags WHERE tag = ? ORDER BY indexed_at DESC LIMIT ?`,
@@ -84,9 +92,11 @@ route.get("/xrpc/app.bsky.feed.getFeedSkeleton", async (c) => {
         .all<{ uri: string }>();
       await recordD1Meta(c.env, recentRes.meta, 1);
 
-      const recentRows = recentRes.results ?? [];
-      const recentUriSet = new Set(recentRows.map((r) => r.uri));
-      const remainingSlots = limit - recentRows.length;
+      const recentRows = (recentRes.results ?? [])
+        .filter((r) => !pinnedSet.has(r.uri))
+        .map((r) => ({ post: r.uri, feedContext: `${feed.recordName}:recent` }));
+      const usedSet = new Set([...pinnedSet, ...recentRows.map((r) => r.post)]);
+      const remainingSlots = Math.max(0, limit - pinnedItems.length - recentRows.length);
       let rankedFiller: SkeletonItem[] = [];
 
       if (remainingSlots > 0) {
@@ -98,27 +108,20 @@ route.get("/xrpc/app.bsky.feed.getFeedSkeleton", async (c) => {
           .limit(remainingSlots + RECENT_SLOTS);
 
         rankedFiller = ranked
-          .filter((r) => !recentUriSet.has(r.postUri))
+          .filter((r) => !usedSet.has(r.postUri))
           .slice(0, remainingSlots)
           .map((r) => ({
             post: r.postUri,
-            feedContext: `${feed.recordName}:ranked`,
+            feedContext: `${feed.recordName}:${mode}`,
           }));
       }
 
-      skeleton = [
-        ...recentRows.map((r) => ({
-          post: r.uri,
-          feedContext: `${feed.recordName}:recent`,
-        })),
-        ...rankedFiller,
-      ];
+      skeleton = [...pinnedItems, ...recentRows, ...rankedFiller].slice(0, limit);
 
       if (rankedFiller.length >= remainingSlots && remainingSlots > 0) {
         nextCursor = `r::${rankedFiller.length + RECENT_SLOTS}`;
-      } else if (recentRows.length >= limit) {
-        // Chronological pagination fallback
-        const lastUri = recentRows[recentRows.length - 1]?.uri;
+      } else if (recentRows.length >= RECENT_SLOTS && remainingSlots === 0) {
+        const lastUri = recentRows[recentRows.length - 1]?.post;
         if (lastUri) {
           const tsRow = await c.env.DB.prepare(
             "SELECT indexed_at FROM post_tags WHERE uri = ? AND tag = ? LIMIT 1",

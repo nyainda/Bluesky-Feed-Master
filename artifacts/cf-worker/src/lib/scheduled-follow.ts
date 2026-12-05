@@ -1,18 +1,9 @@
 import type { Env } from "../index";
 
 const TABLE = "auto_follow_queue";
-
-// Capped at 8/tick (down from 40) to stay under Cloudflare Workers Free plan's
-// 50-subrequest-per-invocation limit — this cron tick also runs the jetstream
-// indexer, feed scheduler, author scoring, unfollow drain, and amplifier, each
-// consuming its own share of the same 50-subrequest budget.
-// 8 × 480 ticks/day = ~3,840/day attempts, still capped by Bluesky at 5,000/day.
-const BATCH_PER_CRON = 8;
-const DELAY_MS = 200;
-
-// Follow-back check: verify 3 accounts per tick that haven't followed back after N days.
-// Reduced from 5 to leave more subrequest headroom for the other phases in this tick.
-const FOLLOWBACK_CHECK_PER_TICK = 3;
+const BATCH_PER_CRON = 10;
+const DELAY_MS = 180;
+const FOLLOWBACK_CHECK_PER_TICK = 8; // Batched into 1 getProfiles() call!
 
 export async function ensureFollowQueueTable(env: Env): Promise<void> {
   await env.DB.prepare(
@@ -50,12 +41,12 @@ export async function enqueueFollowItems(
   await ensureFollowQueueTable(env);
 
   let enqueued = 0;
-  let skipped  = 0;
-  const CHUNK  = 50;
+  let skipped = 0;
+  const CHUNK = 50;
 
   for (let i = 0; i < items.length; i += CHUNK) {
-    const chunk  = items.slice(i, i + CHUNK);
-    const stmts  = chunk.map((item) =>
+    const chunk = items.slice(i, i + CHUNK);
+    const stmts = chunk.map((item) =>
       env.DB.prepare(
         `INSERT INTO ${TABLE} (did, handle, followers_count, market) VALUES (?, ?, ?, ?)
          ON CONFLICT(did) DO NOTHING`,
@@ -72,7 +63,11 @@ export async function enqueueFollowItems(
 }
 
 export async function getFollowQueueStatus(env: Env): Promise<{
-  pending: number; done: number; failed: number; total: number; estimatedMinutesLeft: number;
+  pending: number;
+  done: number;
+  failed: number;
+  total: number;
+  estimatedMinutesLeft: number;
 }> {
   try {
     await ensureFollowQueueTable(env);
@@ -86,7 +81,10 @@ export async function getFollowQueueStatus(env: Env): Promise<{
     }
     const total = counts.pending + counts.done + counts.failed;
     return {
-      pending: counts.pending, done: counts.done, failed: counts.failed, total,
+      pending: counts.pending,
+      done: counts.done,
+      failed: counts.failed,
+      total,
       estimatedMinutesLeft: Math.ceil((counts.pending / BATCH_PER_CRON) * 3),
     };
   } catch {
@@ -95,24 +93,32 @@ export async function getFollowQueueStatus(env: Env): Promise<{
 }
 
 export async function clearFollowQueue(env: Env): Promise<void> {
-  try { await env.DB.prepare(`DELETE FROM ${TABLE} WHERE status = 'pending'`).run(); } catch {}
+  try {
+    await env.DB.prepare(`DELETE FROM ${TABLE} WHERE status IN ('pending','done','failed')`).run();
+  } catch {}
 }
 
 /**
- * Runs every cron tick. Drains BATCH_PER_CRON (10) items from the follow queue.
- * Rate: 10/tick × 480 ticks/day = 4,800/day — safely under Bluesky's 5,000/day limit.
- * No artificial long delays — 500ms between follows is already conservative.
+ * Batch-hydrates profiles in ONE API call (vs 10 separate calls), gates on follower counts,
+ * post minimum, and follow-churn ratio, then follows cleanly with 429 rate-limit protection.
  */
 export async function runScheduledFollow(env: Env): Promise<void> {
   if (!env.BLUESKY_HANDLE || !env.BLUESKY_APP_PASSWORD) return;
+
+  try {
+    const rlRow = await env.DB.prepare(
+      "SELECT value FROM cron_settings WHERE key = 'rate_limit_until'",
+    ).first<{ value: string }>();
+    if (rlRow?.value && Date.now() < new Date(rlRow.value).getTime()) {
+      console.log("[scheduled-follow] Rate limit cooldown active — skipping");
+      return;
+    }
+  } catch {}
 
   await ensureFollowQueueTable(env);
 
   let pendingRow: { cnt: number } | null = null;
   try {
-    // Retry transient failures after a short cooling-off window. This keeps
-    // mass-follow jobs moving after Bluesky/network hiccups instead of leaving
-    // the queue permanently stuck in failed state.
     await env.DB.prepare(
       `UPDATE ${TABLE} SET status = 'pending', processed_at = NULL, queued_at = datetime('now')
        WHERE status = 'failed' AND datetime(processed_at, '+15 minutes') < datetime('now')`,
@@ -121,11 +127,11 @@ export async function runScheduledFollow(env: Env): Promise<void> {
     pendingRow = await env.DB.prepare(
       `SELECT COUNT(*) as cnt FROM ${TABLE} WHERE status = 'pending'`,
     ).first<{ cnt: number }>();
-  } catch { return; }
+  } catch {
+    return;
+  }
 
   if (!pendingRow || pendingRow.cnt === 0) return;
-
-  console.log(`[scheduled-follow] ${pendingRow.cnt} pending — following up to ${BATCH_PER_CRON}`);
 
   const { getAuthenticatedAgent } = await import("./bsky-session");
   let agent;
@@ -136,97 +142,123 @@ export async function runScheduledFollow(env: Env): Promise<void> {
     return;
   }
 
-  const rows = await env.DB.prepare(
+  const rowsRes = await env.DB.prepare(
     `SELECT id, did, handle, followers_count, market FROM ${TABLE}
      WHERE status = 'pending' ORDER BY queued_at ASC LIMIT ${BATCH_PER_CRON}`,
   ).all<{ id: number; did: string; handle: string; followers_count: number; market: string }>();
 
-  // Load follow settings for follower-count gate (applied here since searchPosts
-  // doesn't return reliable followersCount inline — discovery stores -1 as sentinel)
-  const minFollowersRow = await env.DB.prepare(
-    "SELECT value FROM cron_settings WHERE key = 'auto_follow_min_followers'"
-  ).first<{ value: string }>();
-  const maxFollowersRow = await env.DB.prepare(
-    "SELECT value FROM cron_settings WHERE key = 'auto_follow_max_followers'"
-  ).first<{ value: string }>();
-  const minPostsRow = await env.DB.prepare(
-    "SELECT value FROM cron_settings WHERE key = 'auto_follow_min_posts'"
-  ).first<{ value: string }>();
-  const minFollowers = Math.max(0, parseInt(minFollowersRow?.value ?? "100", 10) || 100);
-  const maxFollowers = Math.max(0, parseInt(maxFollowersRow?.value ?? "50000", 10) || 50000);
-  const minPosts = Math.max(0, parseInt(minPostsRow?.value ?? "5", 10) || 5);
+  const rows = rowsRes.results ?? [];
+  if (rows.length === 0) return;
 
-  let done = 0; let failed = 0; let skipped = 0;
+  const [minFRow, maxFRow, minPRow, minRatioRow] = await Promise.all([
+    env.DB.prepare("SELECT value FROM cron_settings WHERE key = 'auto_follow_min_followers'").first<{ value: string }>(),
+    env.DB.prepare("SELECT value FROM cron_settings WHERE key = 'auto_follow_max_followers'").first<{ value: string }>(),
+    env.DB.prepare("SELECT value FROM cron_settings WHERE key = 'auto_follow_min_posts'").first<{ value: string }>(),
+    env.DB.prepare("SELECT value FROM cron_settings WHERE key = 'auto_follow_min_ratio'").first<{ value: string }>(),
+  ]);
 
-  for (const row of rows.results) {
-    try {
-      // followersCount === -1 means discovery couldn't get counts from searchPosts.
-      // Look up the real profile to apply minFollowers, maxFollowers, minPosts filters.
-      if (row.followers_count === -1) {
-        try {
-          const profile = await agent.getProfile({ actor: row.did });
-          const actualFollowers = profile.data.followersCount ?? 0;
-          const actualPosts = profile.data.postsCount ?? 0;
-          const failsFollowers = actualFollowers < minFollowers || (maxFollowers > 0 && actualFollowers > maxFollowers);
-          const failsPosts = actualPosts < minPosts;
-          if (failsFollowers || failsPosts) {
-            // Not a quality candidate — mark done so we don't retry
-            await env.DB.prepare(
-              `UPDATE ${TABLE} SET status = 'done', processed_at = datetime('now') WHERE id = ?`
-            ).bind(row.id).run();
-            skipped++;
-            continue;
-          }
-          // Update the stored count so the follow log is accurate
-          await env.DB.prepare(
-            `UPDATE ${TABLE} SET followers_count = ? WHERE id = ?`
-          ).bind(actualFollowers, row.id).run();
-        } catch {
-          // Profile lookup failed — leave pending, retry next cron tick
-          continue;
-        }
+  const minFollowers = Math.max(0, parseInt(minFRow?.value ?? "100", 10) || 100);
+  const maxFollowers = Math.max(0, parseInt(maxFRow?.value ?? "50000", 10) || 50000);
+  const minPosts = Math.max(0, parseInt(minPRow?.value ?? "5", 10) || 5);
+  const minRatio = Math.max(0, parseFloat(minRatioRow?.value ?? "0.15") || 0.15);
+
+  // Batch hydrate all pending profiles in 1 API call instead of N serial calls!
+  const profileMap = new Map<
+    string,
+    { followersCount: number; followsCount: number; postsCount: number; alreadyFollowing: boolean; avatar?: string }
+  >();
+  try {
+    const profRes = await agent.getProfiles({ actors: rows.map((r) => r.did) });
+    for (const p of profRes.data.profiles) {
+      profileMap.set(p.did, {
+        followersCount: p.followersCount ?? 0,
+        followsCount: p.followsCount ?? 0,
+        postsCount: p.postsCount ?? 0,
+        alreadyFollowing: Boolean(p.viewer?.following),
+        avatar: p.avatar,
+      });
+    }
+  } catch (err) {
+    console.warn("[scheduled-follow] Batch getProfiles failed:", err instanceof Error ? err.message : String(err));
+  }
+
+  let done = 0;
+  let failed = 0;
+  let skipped = 0;
+
+  for (const row of rows) {
+    const prof = profileMap.get(row.did);
+    let storedFollowers = row.followers_count;
+
+    if (prof) {
+      storedFollowers = prof.followersCount;
+      const ratio = prof.followsCount > 100 ? prof.followersCount / prof.followsCount : 1;
+      const failsGate =
+        prof.alreadyFollowing ||
+        prof.followersCount < minFollowers ||
+        (maxFollowers > 0 && prof.followersCount > maxFollowers) ||
+        prof.postsCount < minPosts ||
+        ratio < minRatio;
+
+      if (failsGate) {
+        await env.DB.prepare(
+          `UPDATE ${TABLE} SET status = 'done', followers_count = ?, processed_at = datetime('now') WHERE id = ?`,
+        )
+          .bind(storedFollowers, row.id)
+          .run()
+          .catch(() => {});
+        skipped++;
+        continue;
       }
+    }
 
+    try {
       await agent.follow(row.did);
 
-      await env.DB.prepare(
-        `UPDATE ${TABLE} SET status = 'done', processed_at = datetime('now') WHERE id = ?`,
-      ).bind(row.id).run();
-
-      // Record in follow log for the 7-day follow-back tracking
-      await env.DB.prepare(
-        `INSERT INTO auto_follow_log (did, handle, followers_count, market)
-         VALUES (?, ?, ?, ?)
-         ON CONFLICT(did) DO UPDATE SET
-           followed_at = datetime('now'),
-           follow_back_status = 'pending',
-           follow_back_checked_at = NULL,
-           unfollow_queued_at = NULL`,
-      ).bind(row.did, row.handle, row.followers_count, row.market).run();
-
+      await env.DB.batch([
+        env.DB.prepare(
+          `UPDATE ${TABLE} SET status = 'done', followers_count = ?, processed_at = datetime('now') WHERE id = ?`,
+        ).bind(storedFollowers > 0 ? storedFollowers : 0, row.id),
+        env.DB.prepare(
+          `INSERT INTO auto_follow_log (did, handle, followers_count, market)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(did) DO UPDATE SET
+             followed_at = datetime('now'),
+             followers_count = excluded.followers_count,
+             follow_back_status = 'pending',
+             follow_back_checked_at = NULL,
+             unfollow_queued_at = NULL`,
+        ).bind(row.did, row.handle, storedFollowers > 0 ? storedFollowers : 0, row.market),
+      ]);
       done++;
     } catch (err) {
-      console.error(`[scheduled-follow] Failed did=${row.did}:`, err);
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes("429") || msg.toLowerCase().includes("rate limit")) {
+        const until = new Date(Date.now() + 30 * 60_000).toISOString();
+        await env.DB.prepare(
+          "INSERT INTO cron_settings (key, value) VALUES ('rate_limit_until', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        )
+          .bind(until)
+          .run()
+          .catch(() => {});
+        break;
+      }
       await env.DB.prepare(
         `UPDATE ${TABLE} SET status = 'failed', processed_at = datetime('now') WHERE id = ?`,
-      ).bind(row.id).run();
+      )
+        .bind(row.id)
+        .run();
       failed++;
     }
+
     await new Promise((r) => setTimeout(r, DELAY_MS));
   }
 
-  const remaining = pendingRow.cnt - rows.results.length;
-  console.log(`[scheduled-follow] ${done} followed, ${failed} failed, ${remaining} remaining in queue`);
+  console.log(`[scheduled-follow] done=${done}, skipped=${skipped}, failed=${failed}`);
 }
 
 /**
- * Runs every cron tick. Checks FOLLOWBACK_CHECK_PER_TICK accounts from the follow log
- * that we followed > followbackDays ago and haven't checked yet.
- *
- * If they followed back → mark 'followed' (keep).
- * If not → mark 'unfollowed' + queue in unfollow_scheduled_queue for auto-unfollow.
- *
- * This closes the follow→check→unfollow loop automatically, forever.
+ * Batch-checks follow-back status via ONE getProfiles() call for up to 8 overdue accounts per tick.
  */
 export async function runFollowBackCheck(env: Env): Promise<void> {
   if (!env.BLUESKY_HANDLE || !env.BLUESKY_APP_PASSWORD) return;
@@ -246,50 +278,65 @@ export async function runFollowBackCheck(env: Env): Promise<void> {
          AND datetime(followed_at, '+' || ? || ' days') < datetime('now')
          AND (follow_back_checked_at IS NULL OR datetime(follow_back_checked_at, '+1 day') < datetime('now'))
        LIMIT ?`,
-    ).bind(followbackDays, FOLLOWBACK_CHECK_PER_TICK).all<{ did: string; handle: string }>();
-  } catch { return; }
+    )
+      .bind(followbackDays, FOLLOWBACK_CHECK_PER_TICK)
+      .all<{ did: string; handle: string }>();
+  } catch {
+    return;
+  }
 
   if (rows.results.length === 0) return;
-
-  console.log(`[followback-check] Checking ${rows.results.length} accounts (window: ${followbackDays}d)`);
 
   const { getAuthenticatedAgent } = await import("./bsky-session");
   let agent;
   try {
     agent = await getAuthenticatedAgent(env);
-  } catch { return; }
+  } catch {
+    return;
+  }
 
+  const followedBackMap = new Map<string, boolean>();
+  try {
+    const res = await agent.getProfiles({ actors: rows.results.map((r) => r.did) });
+    for (const p of res.data.profiles) {
+      followedBackMap.set(p.did, Boolean(p.viewer?.followedBy));
+    }
+  } catch {
+    return;
+  }
+
+  const stmts: D1PreparedStatement[] = [];
   const toUnfollow: Array<{ did: string }> = [];
 
   for (const row of rows.results) {
-    try {
-      const profile      = await agent.getProfile({ actor: row.did });
-      const followedBack = !!profile.data.viewer?.followedBy;
-
-      if (followedBack) {
-        await env.DB.prepare(
+    const followedBack = followedBackMap.get(row.did);
+    if (followedBack === undefined) {
+      stmts.push(
+        env.DB.prepare(
+          `UPDATE auto_follow_log SET follow_back_checked_at = datetime('now') WHERE did = ?`,
+        ).bind(row.did),
+      );
+    } else if (followedBack) {
+      stmts.push(
+        env.DB.prepare(
           `UPDATE auto_follow_log SET follow_back_status = 'followed', follow_back_checked_at = datetime('now') WHERE did = ?`,
-        ).bind(row.did).run();
-        console.log(`[followback-check] ✓ @${row.handle} followed back`);
-      } else {
-        toUnfollow.push({ did: row.did });
-        await env.DB.prepare(
+        ).bind(row.did),
+      );
+    } else {
+      toUnfollow.push({ did: row.did });
+      stmts.push(
+        env.DB.prepare(
           `UPDATE auto_follow_log SET follow_back_status = 'unfollowed', follow_back_checked_at = datetime('now'), unfollow_queued_at = datetime('now') WHERE did = ?`,
-        ).bind(row.did).run();
-        console.log(`[followback-check] ✗ @${row.handle} did NOT follow back → queuing unfollow`);
-      }
-    } catch {
-      // Account may be gone or rate limited — mark checked so we don't retry immediately
-      await env.DB.prepare(
-        `UPDATE auto_follow_log SET follow_back_checked_at = datetime('now') WHERE did = ?`,
-      ).bind(row.did).run();
+        ).bind(row.did),
+      );
     }
+  }
 
-    await new Promise((r) => setTimeout(r, 300));
+  if (stmts.length > 0) {
+    await env.DB.batch(stmts).catch(() => {});
   }
 
   if (toUnfollow.length > 0) {
-    // Ensure the table exists before inserting (defensive — runScheduledUnfollow normally creates it first)
     try {
       await env.DB.prepare(
         `CREATE TABLE IF NOT EXISTS unfollow_scheduled_queue (
@@ -301,14 +348,13 @@ export async function runFollowBackCheck(env: Env): Promise<void> {
           processed_at TEXT
         )`,
       ).run();
-    } catch { /* already exists */ }
-
-    const stmts = toUnfollow.map((u) =>
-      env.DB.prepare(
-        `INSERT INTO unfollow_scheduled_queue (did) VALUES (?) ON CONFLICT(did) DO NOTHING`,
-      ).bind(u.did),
-    );
-    await env.DB.batch(stmts);
-    console.log(`[followback-check] Queued ${toUnfollow.length} non-followers-back for auto-unfollow`);
+      await env.DB.batch(
+        toUnfollow.map((item) =>
+          env.DB.prepare(
+            `INSERT INTO unfollow_scheduled_queue (did, follow_uri) VALUES (?, NULL) ON CONFLICT(did) DO NOTHING`,
+          ).bind(item.did),
+        ),
+      );
+    } catch {}
   }
 }

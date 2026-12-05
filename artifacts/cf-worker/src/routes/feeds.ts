@@ -7,17 +7,22 @@ import {
   indexedPostsTable,
   feedRankedPostsTable,
 } from "../db";
-import { getAuthenticatedAgent, getPublicAgent } from "../lib/bsky-session";
+import { getAgentForTenant, getPublicAgent } from "../lib/bsky-session";
 import { getFeedStatsCached, recordD1Meta, refreshFeedStatsCache } from "../lib/d1-metrics";
 import {
+  scoreFeedCandidates,
+  type RankingCandidateRow,
+} from "../lib/feed-ranking";
+import {
+  normalizeRankingMode,
   parseFeedFilterConfig,
   DEFAULT_FEED_FILTER_CONFIG,
   type FeedFilterConfig,
   type RankingMode,
 } from "../lib/feed-rules";
-import type { Env } from "../index";
+import { getAuthContext, hasScope, type HonoAppEnv } from "../middleware/auth";
 
-const route = new Hono<{ Bindings: Env }>();
+const route = new Hono<HonoAppEnv>();
 
 function serializeFeed(
   feed: typeof feedsTable.$inferSelect,
@@ -25,7 +30,8 @@ function serializeFeed(
 ) {
   return {
     ...feed,
-    rankingMode: feed.rankingMode ?? "balanced",
+    tenantId: feed.tenantId ?? "default",
+    rankingMode: normalizeRankingMode(feed.rankingMode),
     filterConfig: parseFeedFilterConfig(feed.filterConfigJson),
     postCount: stats?.postCount ?? 0,
     postsLast1h: stats?.postsLast1h ?? 0,
@@ -34,25 +40,42 @@ function serializeFeed(
   };
 }
 
-async function getFeedWithCount(env: Env, id: number) {
+function isMissingColumnError(err: unknown): boolean {
+  let cur: unknown = err;
+  for (let depth = 0; depth < 4 && cur; depth++) {
+    const msg = cur instanceof Error ? cur.message : String(cur);
+    if (msg.includes("no such column")) return true;
+    cur = (cur as { cause?: unknown }).cause;
+  }
+  return false;
+}
+
+async function getFeedWithCount(env: HonoAppEnv["Bindings"], id: number, tenantId?: string) {
   let feedRow: typeof feedsTable.$inferSelect | undefined;
   try {
     const db = createDb(env.DB);
-    const rows = await db.select().from(feedsTable).where(eq(feedsTable.id, id));
+    const rows = await db
+      .select()
+      .from(feedsTable)
+      .where(
+        tenantId && tenantId !== "default"
+          ? and(eq(feedsTable.id, id), eq(feedsTable.tenantId, tenantId))
+          : eq(feedsTable.id, id),
+      );
     feedRow = rows[0];
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    if (!msg.includes("no such column")) throw err;
+    if (!isMissingColumnError(err)) throw err;
     const legacy = await env.DB.prepare(
       `SELECT id, record_name AS recordName, display_name AS displayName, description, avatar_url AS avatarUrl,
               is_active AS isActive, published_at AS publishedAt, created_at AS createdAt, updated_at AS updatedAt
        FROM feeds WHERE id = ?`,
     )
       .bind(id)
-      .first<Omit<typeof feedsTable.$inferSelect, "rankingMode" | "filterConfigJson">>();
+      .first<Omit<typeof feedsTable.$inferSelect, "rankingMode" | "filterConfigJson" | "tenantId">>();
     if (legacy) {
       feedRow = {
         ...legacy,
+        tenantId: "default",
         isActive: Boolean(legacy.isActive),
         rankingMode: "balanced",
         filterConfigJson: "{}",
@@ -67,21 +90,26 @@ async function getFeedWithCount(env: Env, id: number) {
 }
 
 route.get("/feeds", async (c) => {
+  const auth = getAuthContext(c);
   try {
     let feeds: Array<typeof feedsTable.$inferSelect> = [];
     try {
       const db = createDb(c.env.DB);
-      feeds = await db.select().from(feedsTable).orderBy(feedsTable.createdAt);
+      const query = db.select().from(feedsTable);
+      feeds =
+        auth.role === "owner" && auth.tenantId === "default"
+          ? await query.orderBy(feedsTable.createdAt)
+          : await query.where(eq(feedsTable.tenantId, auth.tenantId)).orderBy(feedsTable.createdAt);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      if (!msg.includes("no such column")) throw err;
+      if (!isMissingColumnError(err)) throw err;
       const legacy = await c.env.DB.prepare(
         `SELECT id, record_name AS recordName, display_name AS displayName, description, avatar_url AS avatarUrl,
                 is_active AS isActive, published_at AS publishedAt, created_at AS createdAt, updated_at AS updatedAt
          FROM feeds ORDER BY created_at ASC`,
-      ).all<Omit<typeof feedsTable.$inferSelect, "rankingMode" | "filterConfigJson">>();
+      ).all<Omit<typeof feedsTable.$inferSelect, "rankingMode" | "filterConfigJson" | "tenantId">>();
       feeds = (legacy.results ?? []).map((r) => ({
         ...r,
+        tenantId: "default",
         isActive: Boolean(r.isActive),
         rankingMode: "balanced",
         filterConfigJson: "{}",
@@ -99,6 +127,10 @@ route.get("/feeds", async (c) => {
 });
 
 route.post("/feeds", async (c) => {
+  const auth = getAuthContext(c);
+  if (!hasScope(auth, "feeds:write")) {
+    return c.json({ error: "Forbidden", message: "feeds:write scope required" }, 403);
+  }
   const db = createDb(c.env.DB);
   let body: Record<string, unknown>;
   try {
@@ -116,11 +148,7 @@ route.post("/feeds", async (c) => {
     return c.json({ error: "recordName must contain only lowercase letters, numbers, and hyphens" }, 400);
   }
 
-  const rankingMode = (["balanced", "chronological", "velocity", "curated"].includes(
-    String(body.rankingMode ?? "balanced"),
-  )
-    ? String(body.rankingMode)
-    : "balanced") as RankingMode;
+  const rankingMode: RankingMode = normalizeRankingMode(body.rankingMode);
 
   const filterConfig = body.filterConfig
     ? parseFeedFilterConfig(JSON.stringify(body.filterConfig))
@@ -130,6 +158,7 @@ route.post("/feeds", async (c) => {
     const [feed] = await db
       .insert(feedsTable)
       .values({
+        tenantId: auth.tenantId,
         recordName,
         displayName,
         description: body.description ? String(body.description) : null,
@@ -148,14 +177,23 @@ route.post("/feeds", async (c) => {
 });
 
 route.get("/feeds/:id", async (c) => {
+  const auth = getAuthContext(c);
   const id = parseInt(c.req.param("id"), 10);
   if (isNaN(id)) return c.json({ error: "Invalid feed ID" }, 400);
-  const feed = await getFeedWithCount(c.env, id);
+  const feed = await getFeedWithCount(
+    c.env,
+    id,
+    auth.role === "owner" ? undefined : auth.tenantId,
+  );
   if (!feed) return c.json({ error: "Feed not found" }, 404);
   return c.json(feed);
 });
 
 route.patch("/feeds/:id", async (c) => {
+  const auth = getAuthContext(c);
+  if (!hasScope(auth, "feeds:write")) {
+    return c.json({ error: "Forbidden", message: "feeds:write scope required" }, 403);
+  }
   const db = createDb(c.env.DB);
   const id = parseInt(c.req.param("id"), 10);
   if (isNaN(id)) return c.json({ error: "Invalid feed ID" }, 400);
@@ -172,15 +210,14 @@ route.patch("/feeds/:id", async (c) => {
   if (body.description !== undefined) updates.description = body.description ? String(body.description) : null;
   if (body.isActive != null) updates.isActive = Boolean(body.isActive);
   if (body.avatarUrl !== undefined) updates.avatarUrl = body.avatarUrl ? String(body.avatarUrl) : null;
-  if (
-    body.rankingMode &&
-    ["balanced", "chronological", "velocity", "curated"].includes(String(body.rankingMode))
-  ) {
-    updates.rankingMode = String(body.rankingMode);
+  if (body.rankingMode) {
+    updates.rankingMode = normalizeRankingMode(body.rankingMode);
   }
   if (body.filterConfig && typeof body.filterConfig === "object") {
     const [existing] = await db.select().from(feedsTable).where(eq(feedsTable.id, id));
-    if (!existing) return c.json({ error: "Feed not found" }, 404);
+    if (!existing || (auth.role !== "owner" && existing.tenantId !== auth.tenantId)) {
+      return c.json({ error: "Feed not found" }, 404);
+    }
     const merged: FeedFilterConfig = {
       ...parseFeedFilterConfig(existing.filterConfigJson),
       ...(body.filterConfig as Partial<FeedFilterConfig>),
@@ -189,17 +226,25 @@ route.patch("/feeds/:id", async (c) => {
   }
   updates.updatedAt = new Date().toISOString();
 
-  const [updated] = await db.update(feedsTable).set(updates).where(eq(feedsTable.id, id)).returning();
+  const whereClause =
+    auth.role === "owner" ? eq(feedsTable.id, id) : and(eq(feedsTable.id, id), eq(feedsTable.tenantId, auth.tenantId));
+  const [updated] = await db.update(feedsTable).set(updates).where(whereClause).returning();
   if (!updated) return c.json({ error: "Feed not found" }, 404);
   const feed = await getFeedWithCount(c.env, updated.id);
   return c.json(feed);
 });
 
 route.delete("/feeds/:id", async (c) => {
+  const auth = getAuthContext(c);
+  if (!hasScope(auth, "feeds:write")) {
+    return c.json({ error: "Forbidden", message: "feeds:write scope required" }, 403);
+  }
   const db = createDb(c.env.DB);
   const id = parseInt(c.req.param("id"), 10);
   if (isNaN(id)) return c.json({ error: "Invalid feed ID" }, 400);
-  const [deleted] = await db.delete(feedsTable).where(eq(feedsTable.id, id)).returning();
+  const whereClause =
+    auth.role === "owner" ? eq(feedsTable.id, id) : and(eq(feedsTable.id, id), eq(feedsTable.tenantId, auth.tenantId));
+  const [deleted] = await db.delete(feedsTable).where(whereClause).returning();
   if (!deleted) return c.json({ error: "Feed not found" }, 404);
   await c.env.DB.prepare("DELETE FROM post_tags WHERE tag = ?").bind(deleted.recordName).run().catch(() => {});
   await c.env.DB.prepare("DELETE FROM feed_stats_cache WHERE feed_id = ?").bind(id).run().catch(() => {});
@@ -352,15 +397,16 @@ route.post("/feeds/:id/sync-list", async (c) => {
   const [feed] = await db.select().from(feedsTable).where(eq(feedsTable.id, id));
   if (!feed) return c.json({ error: "Feed not found" }, 404);
 
-  let body: { sourceUrl?: string };
+  let body: { sourceUrl?: string; listUri?: string; mode?: "merge" | "replace" };
   try {
     body = await c.req.json();
   } catch {
     return c.json({ error: "Invalid JSON body" }, 400);
   }
 
-  const rawSource = String(body.sourceUrl ?? "").trim();
-  if (!rawSource) return c.json({ error: "sourceUrl is required" }, 400);
+  const rawSource = String(body.listUri ?? body.sourceUrl ?? "").trim();
+  const syncMode = body.mode === "replace" ? "replace" : "merge";
+  if (!rawSource) return c.json({ error: "listUri or sourceUrl is required" }, 400);
 
   try {
     const publicAgent = getPublicAgent();
@@ -408,9 +454,13 @@ route.post("/feeds/:id/sync-list", async (c) => {
     }
 
     const currentConfig = parseFeedFilterConfig(feed.filterConfigJson);
+    const mergedAuthors =
+      syncMode === "replace"
+        ? [...new Set(memberDids)]
+        : [...new Set([...currentConfig.allowedAuthors, ...memberDids])];
     const updatedConfig: FeedFilterConfig = {
       ...currentConfig,
-      allowedAuthors: [...new Set([...currentConfig.allowedAuthors, ...memberDids])],
+      allowedAuthors: mergedAuthors,
       sourceLists: [...new Set([...currentConfig.sourceLists, listUri])],
     };
 
@@ -422,6 +472,7 @@ route.post("/feeds/:id/sync-list", async (c) => {
     return c.json({
       ok: true,
       listUri,
+      addedCount: memberDids.length,
       importedAuthors: memberDids.length,
       totalAllowedAuthors: updatedConfig.allowedAuthors.length,
     });
@@ -433,31 +484,182 @@ route.post("/feeds/:id/sync-list", async (c) => {
   }
 });
 
+// POST /feeds/:id/simulate — Dry-run ranking simulator (zero D1 writes)
+route.post("/feeds/:id/simulate", async (c) => {
+  const auth = getAuthContext(c);
+  const id = parseInt(c.req.param("id"), 10);
+  if (isNaN(id)) return c.json({ error: "Invalid feed ID" }, 400);
+
+  const feed = await getFeedWithCount(
+    c.env,
+    id,
+    auth.role === "owner" ? undefined : auth.tenantId,
+  );
+  if (!feed) return c.json({ error: "Feed not found" }, 404);
+
+  let body: { rankingMode?: string; filterConfig?: Partial<FeedFilterConfig>; limit?: number } = {};
+  try {
+    body = await c.req.json();
+  } catch {
+    // Allow empty body to simulate saved settings
+  }
+
+  const simMode = normalizeRankingMode(body.rankingMode ?? feed.rankingMode);
+  const simConfig = parseFeedFilterConfig(
+    JSON.stringify({
+      ...(feed.filterConfig ?? DEFAULT_FEED_FILTER_CONFIG),
+      ...(body.filterConfig ?? {}),
+    }),
+  );
+  const limit = Math.min(Math.max(Number(body.limit ?? 20), 1), 50);
+
+  try {
+    const cutoffIso = new Date(Date.now() - 72 * 3_600_000).toISOString();
+    const res = await c.env.DB.prepare(
+      `SELECT p.uri, p.author, p.text, p.indexed_at, p.likes, p.reposts, p.replies, p.quotes,
+              COALESCE(p.has_media, 0) AS has_media, COALESCE(p.has_alt_text, 0) AS has_alt_text,
+              COALESCE(p.hashtag_count, 0) AS hashtag_count, a.score AS author_score
+       FROM post_tags pt
+       JOIN indexed_posts p ON p.uri = pt.uri
+       LEFT JOIN author_scores a ON a.did = p.author
+       WHERE pt.tag = ? AND pt.indexed_at >= ?
+       ORDER BY pt.indexed_at DESC
+       LIMIT 60`,
+    )
+      .bind(feed.recordName, cutoffIso)
+      .all<RankingCandidateRow>();
+
+    await recordD1Meta(c.env, res.meta, 1);
+
+    const interactionMap = new Map<string, number>();
+    const simulated = scoreFeedCandidates(res.results ?? [], simMode, simConfig, interactionMap)
+      .slice(0, limit)
+      .map((item) => ({
+        rank: item.rank,
+        uri: item.post.uri,
+        author: item.post.author,
+        text: item.post.text,
+        indexedAt: item.post.indexed_at,
+        likes: item.post.likes,
+        reposts: item.post.reposts,
+        replies: item.post.replies,
+        finalScore: Number(item.finalScore.toFixed(4)),
+        qualityScore: Number(item.qualityScore.toFixed(4)),
+        breakdown: item.breakdown,
+      }));
+
+    return c.json({
+      ok: true,
+      mode: simMode,
+      candidateCount: res.results?.length ?? 0,
+      posts: simulated,
+    });
+  } catch (err) {
+    return c.json(
+      { error: "Simulation failed", message: err instanceof Error ? err.message : String(err) },
+      500,
+    );
+  }
+});
+
+// GET /feeds/:id/explain — Inspect currently persisted rank factors for top ranked posts
+route.get("/feeds/:id/explain", async (c) => {
+  const auth = getAuthContext(c);
+  const id = parseInt(c.req.param("id"), 10);
+  if (isNaN(id)) return c.json({ error: "Invalid feed ID" }, 400);
+
+  const feed = await getFeedWithCount(
+    c.env,
+    id,
+    auth.role === "owner" ? undefined : auth.tenantId,
+  );
+  if (!feed) return c.json({ error: "Feed not found" }, 404);
+
+  try {
+    const res = await c.env.DB.prepare(
+      `SELECT r.rank, r.final_score, r.quality_score, r.score_breakdown_json, r.computed_at,
+              p.uri, p.author, p.text, p.likes, p.reposts, p.replies, p.indexed_at
+       FROM feed_ranked_posts r
+       JOIN indexed_posts p ON p.uri = r.post_uri
+       WHERE r.feed_id = ?
+       ORDER BY r.rank ASC
+       LIMIT 25`,
+    )
+      .bind(id)
+      .all<{
+        rank: number;
+        final_score: number;
+        quality_score: number;
+        score_breakdown_json: string;
+        computed_at: string;
+        uri: string;
+        author: string;
+        text: string;
+        likes: number;
+        reposts: number;
+        replies: number;
+        indexed_at: string;
+      }>();
+
+    return c.json({
+      feedId: id,
+      rankingMode: feed.rankingMode,
+      posts: (res.results ?? []).map((row) => {
+        let breakdown: unknown = {};
+        try {
+          breakdown = JSON.parse(row.score_breakdown_json || "{}");
+        } catch {
+          breakdown = {};
+        }
+        return {
+          rank: row.rank,
+          uri: row.uri,
+          author: row.author,
+          text: row.text,
+          likes: row.likes,
+          reposts: row.reposts,
+          replies: row.replies,
+          indexedAt: row.indexed_at,
+          finalScore: row.final_score,
+          qualityScore: row.quality_score,
+          computedAt: row.computed_at,
+          breakdown,
+        };
+      }),
+    });
+  } catch (err) {
+    return c.json(
+      { error: "Failed to load rank breakdown", message: err instanceof Error ? err.message : String(err) },
+      500,
+    );
+  }
+});
+
 route.post("/feeds/:id/publish", async (c) => {
+  const auth = getAuthContext(c);
+  if (!hasScope(auth, "feeds:write")) {
+    return c.json({ error: "Forbidden", message: "feeds:write scope required" }, 403);
+  }
   const db = createDb(c.env.DB);
   const id = parseInt(c.req.param("id"), 10);
   if (isNaN(id)) return c.json({ error: "Invalid feed ID" }, 400);
 
   const hostname = c.env.FEEDGEN_HOSTNAME;
-  const publisherDid = c.env.FEEDGEN_PUBLISHER_DID;
-  const handle = c.env.BLUESKY_HANDLE;
-  const appPassword = c.env.BLUESKY_APP_PASSWORD;
-
-  const missing = [
-    !hostname && "FEEDGEN_HOSTNAME",
-    !publisherDid && "FEEDGEN_PUBLISHER_DID",
-    !handle && "BLUESKY_HANDLE",
-    !appPassword && "BLUESKY_APP_PASSWORD",
-  ].filter(Boolean);
-  if (missing.length > 0) {
-    return c.json({ error: "Missing configuration", missing }, 400);
+  if (!hostname) {
+    return c.json({ error: "Missing configuration", missing: ["FEEDGEN_HOSTNAME"] }, 400);
   }
 
   const [feed] = await db.select().from(feedsTable).where(eq(feedsTable.id, id));
-  if (!feed) return c.json({ error: "Feed not found" }, 404);
+  if (!feed || (auth.role !== "owner" && feed.tenantId !== auth.tenantId)) {
+    return c.json({ error: "Feed not found" }, 404);
+  }
 
   try {
-    const agent = await getAuthenticatedAgent(c.env);
+    const agent = await getAgentForTenant(c.env, feed.tenantId || auth.tenantId);
+    const publisherDid = agent.session?.did || c.env.FEEDGEN_PUBLISHER_DID;
+    if (!publisherDid) {
+      return c.json({ error: "Unable to resolve Bluesky publisher DID for this account" }, 400);
+    }
 
     const record: Record<string, unknown> = {
       did: `did:web:${hostname}`,

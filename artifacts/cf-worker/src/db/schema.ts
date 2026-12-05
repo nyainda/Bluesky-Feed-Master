@@ -3,6 +3,7 @@ import { sql } from "drizzle-orm";
 
 export const feedsTable = sqliteTable("feeds", {
   id: integer("id").primaryKey({ autoIncrement: true }),
+  tenantId: text("tenant_id").notNull().default("default"),
   recordName: text("record_name").notNull().unique(),
   displayName: text("display_name").notNull(),
   description: text("description"),
@@ -49,6 +50,10 @@ export const indexedPostsTable = sqliteTable(
     hasMedia: integer("has_media").notNull().default(0),
     hasAltText: integer("has_alt_text").notNull().default(0),
     isReply: integer("is_reply").notNull().default(0),
+    linkDomains: text("link_domains").notNull().default(""),
+    wordCount: integer("word_count").notNull().default(0),
+    hashtagCount: integer("hashtag_count").notNull().default(0),
+    rootUri: text("root_uri"),
     engagementSyncedAt: text("engagement_synced_at"),
   },
   (table) => ({
@@ -116,6 +121,7 @@ export const followerSnapshotsTable = sqliteTable("follower_snapshots", {
 
 export const scheduledPostsTable = sqliteTable("scheduled_posts", {
   id: integer("id").primaryKey({ autoIncrement: true }),
+  tenantId: text("tenant_id").notNull().default("default"),
   text: text("text").notNull(),
   threadParts: text("thread_parts"),
   isThread: integer("is_thread", { mode: "boolean" }).notNull().default(false),
@@ -153,9 +159,11 @@ export const feedRankedPostsTable = sqliteTable(
     id: integer("id").primaryKey({ autoIncrement: true }),
     feedId: integer("feed_id").notNull().references(() => feedsTable.id, { onDelete: "cascade" }),
     postUri: text("post_uri").notNull().references(() => indexedPostsTable.uri, { onDelete: "cascade" }),
+    authorDid: text("author_did"),
     rank: integer("rank").notNull(),
     finalScore: real("final_score").notNull().default(0),
     qualityScore: real("quality_score").notNull().default(0),
+    scoreBreakdownJson: text("score_breakdown_json").notNull().default("{}"),
     computedAt: text("computed_at").notNull().default(sql`(datetime('now'))`),
   },
   (table) => ({

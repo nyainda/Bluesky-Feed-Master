@@ -1,14 +1,6 @@
 import type { Env } from "../index";
 import { enqueueScheduledUnfollowItems } from "./scheduled-unfollow";
 
-type CronSettings = {
-  auto_unfollow_enabled: string;
-  auto_unfollow_interval_days: string;
-  auto_unfollow_cap: string;
-  auto_unfollow_last_run: string;
-  auto_unfollow_min_followers_to_keep: string;
-};
-
 async function getSetting(env: Env, key: string, fallback: string): Promise<string> {
   const row = await env.DB.prepare("SELECT value FROM cron_settings WHERE key = ?")
     .bind(key)
@@ -33,15 +25,16 @@ export async function getAutoUnfollowSettings(env: Env): Promise<{
   scanInProgress: boolean;
   scanPagesDone: number;
 }> {
-  const [enabled, intervalDays, cap, lastRun, minFollowers, scanCursor, scanPagesDone] = await Promise.all([
-    getSetting(env, "auto_unfollow_enabled", "0"),
-    getSetting(env, "auto_unfollow_interval_days", "7"),
-    getSetting(env, "auto_unfollow_cap", "0"),
-    getSetting(env, "auto_unfollow_last_run", ""),
-    getSetting(env, "auto_unfollow_min_followers_to_keep", "0"),
-    getSetting(env, "auto_unfollow_scan_cursor", ""),
-    getSetting(env, "auto_unfollow_scan_pages_done", "0"),
-  ]);
+  const [enabled, intervalDays, cap, lastRun, minFollowers, scanCursor, scanPagesDone] =
+    await Promise.all([
+      getSetting(env, "auto_unfollow_enabled", "0"),
+      getSetting(env, "auto_unfollow_interval_days", "7"),
+      getSetting(env, "auto_unfollow_cap", "0"),
+      getSetting(env, "auto_unfollow_last_run", ""),
+      getSetting(env, "auto_unfollow_min_followers_to_keep", "0"),
+      getSetting(env, "auto_unfollow_scan_cursor", ""),
+      getSetting(env, "auto_unfollow_scan_pages_done", "0"),
+    ]);
   return {
     enabled: enabled === "1",
     intervalDays: Math.max(1, parseInt(intervalDays, 10) || 7),
@@ -61,26 +54,16 @@ export async function saveAutoUnfollowSettings(
     setSetting(env, "auto_unfollow_enabled", settings.enabled ? "1" : "0"),
     setSetting(env, "auto_unfollow_interval_days", String(settings.intervalDays)),
     setSetting(env, "auto_unfollow_cap", String(settings.cap)),
-    setSetting(env, "auto_unfollow_min_followers_to_keep", String(settings.minFollowersToKeep ?? 0)),
+    setSetting(
+      env,
+      "auto_unfollow_min_followers_to_keep",
+      String(settings.minFollowersToKeep ?? 0),
+    ),
   ]);
 }
 
-/**
- * Incremental scanner — fetches MAX_PAGES_PER_RUN pages of following per cron tick,
- * stores a cursor in D1 so the next tick resumes where it left off.
- * This avoids CF Worker CPU/time-budget exhaustion when following count is 10k–50k+.
- *
- * Flow:
- *   Tick 1: fetch pages 1-5 (500 following), queue candidates, store cursor
- *   Tick 2: fetch pages 6-10, queue, store cursor
- *   ...
- *   Final tick: no more pages → clear cursor, set lastRun → scan complete
- *
- * Followers list is fetched once per scan start (≤5,222 followers = ~53 pages, ~5s).
- * Then subsequent ticks compare the stored follower DIDs from the scan-start snapshot.
- */
 const SCAN_PAGE_SIZE = 100;
-const MAX_PAGES_PER_TICK = 5; // 5 pages × 100 = 500 following per cron tick — safe budget
+const MAX_PAGES_PER_TICK = 8; // No getFollowers loop anymore, so 8 following pages = 8 subrequests
 
 export async function runAutoUnfollow(env: Env, options?: { force?: boolean }): Promise<void> {
   if (!env.BLUESKY_HANDLE || !env.BLUESKY_APP_PASSWORD || !env.FEEDGEN_PUBLISHER_DID) {
@@ -89,53 +72,46 @@ export async function runAutoUnfollow(env: Env, options?: { force?: boolean }): 
   }
 
   const settings = await getAutoUnfollowSettings(env);
-
   if (!settings.enabled && !options?.force) return;
 
   const scanCursor = await getSetting(env, "auto_unfollow_scan_cursor", "");
   const scanInProgress = scanCursor !== "";
 
-  // Gate by interval — only start a fresh scan if due (bypassed when force=true or resuming)
   if (!options?.force && !scanInProgress && settings.lastRun) {
     const lastRunMs = new Date(settings.lastRun).getTime();
     const intervalMs = settings.intervalDays * 24 * 60 * 60 * 1000;
     if (Date.now() - lastRunMs < intervalMs) {
-      console.log(`[auto-unfollow] Not due yet. Next run after ${new Date(lastRunMs + intervalMs).toISOString()}`);
+      console.log(
+        `[auto-unfollow] Not due yet. Next run after ${new Date(lastRunMs + intervalMs).toISOString()}`,
+      );
       return;
     }
   }
 
   console.log(
-    `[auto-unfollow] ${scanInProgress ? "Resuming" : "Starting"} scan — cap=${settings.cap || "unlimited"}, minFollowers=${settings.minFollowersToKeep}, cursor=${scanCursor || "start"}`,
+    `[auto-unfollow] ${scanInProgress ? "Resuming" : "Starting"} exact viewer.followedBy scan — cap=${settings.cap || "unlimited"}, minFollowers=${settings.minFollowersToKeep}, cursor=${scanCursor || "start"}`,
   );
 
   try {
     const { getAuthenticatedAgent } = await import("./bsky-session");
     const agent = await getAuthenticatedAgent(env);
 
-    // Fetch up to 1,000 followers (10 pages × 100).
-    // This keeps the per-tick API budget to ~15 total calls (10 followers + 5 following).
-    // Anyone following back beyond position 1,000 in the followers list is a rare edge case
-    // — they'll simply be skipped when runScheduledUnfollow attempts the deleteFollow and
-    // Bluesky returns "not following" (no-op, marked done).
-    const followerDids = new Set<string>();
-    let followerCursor: string | undefined;
-    do {
-      const result = await agent.getFollowers({
-        actor: env.FEEDGEN_PUBLISHER_DID,
-        limit: SCAN_PAGE_SIZE,
-        cursor: followerCursor,
-      });
-      for (const f of result.data.followers) followerDids.add(f.did);
-      followerCursor = result.data.cursor;
-    } while (followerCursor && followerDids.size < 1_000);
+    // Load VIP whitelist DIDs so protected accounts are NEVER unfollowed
+    const whitelistSet = new Set<string>();
+    try {
+      const wl = await env.DB.prepare("SELECT did FROM auto_unfollow_whitelist").all<{ did: string }>();
+      for (const r of wl.results ?? []) whitelistSet.add(r.did);
+    } catch {
+      // Whitelist table may not exist pre-migration
+    }
 
-    console.log(`[auto-unfollow] Fetched ${followerDids.size} followers`);
-
-    // Fetch up to MAX_PAGES_PER_TICK pages of following, starting from stored cursor
-    const following: { did: string; handle: string; followUri: string; followersCount: number }[] = [];
+    // Fetch up to MAX_PAGES_PER_TICK pages of following directly — `viewer.followedBy`
+    // tells us accurately at ANY follower scale (>50k+) whether each account follows back,
+    // avoiding both false positives past 1,000 followers and 10+ wasted getFollowers calls.
+    const candidates: Array<{ did: string; handle: string; followUri: string }> = [];
     let followCursor: string | undefined = scanCursor || undefined;
     let pagesFetched = 0;
+    let totalChecked = 0;
 
     do {
       const result = await agent.getFollows({
@@ -144,60 +120,61 @@ export async function runAutoUnfollow(env: Env, options?: { force?: boolean }): 
         cursor: followCursor,
       });
       for (const f of result.data.follows) {
+        totalChecked++;
         const followUri = f.viewer?.following;
-        if (followUri) {
-          following.push({
-            did: f.did,
-            handle: f.handle,
-            followUri,
-            followersCount: Number(f.followersCount ?? 0),
-          });
+        const followsBack = Boolean(f.viewer?.followedBy);
+        if (followUri && !followsBack && !whitelistSet.has(f.did)) {
+          candidates.push({ did: f.did, handle: f.handle, followUri });
         }
       }
       followCursor = result.data.cursor;
       pagesFetched++;
     } while (followCursor && pagesFetched < MAX_PAGES_PER_TICK);
 
-    // Find non-followers-back in this batch
-    let candidates = following.filter((f) => !followerDids.has(f.did));
+    let filtered = candidates;
 
-    if (settings.minFollowersToKeep > 0) {
-      candidates = candidates.filter((f) => f.followersCount < settings.minFollowersToKeep);
+    // Batch-enrich follower counts via getProfiles (chunks of 25) when minFollowersToKeep > 0
+    if (settings.minFollowersToKeep > 0 && filtered.length > 0) {
+      const followerCounts = new Map<string, number>();
+      for (let i = 0; i < filtered.length; i += 25) {
+        const chunk = filtered.slice(i, i + 25).map((c) => c.did);
+        try {
+          const profRes = await agent.getProfiles({ actors: chunk });
+          for (const p of profRes.data.profiles) {
+            followerCounts.set(p.did, p.followersCount ?? 0);
+          }
+        } catch {
+          // Non-fatal
+        }
+      }
+      filtered = filtered.filter(
+        (c) => (followerCounts.get(c.did) ?? 0) < settings.minFollowersToKeep,
+      );
     }
 
-    // Apply cap (0 = unlimited). Only apply on fresh scans, not resumptions, to avoid partial queuing.
-    const toQueue = !scanInProgress && settings.cap > 0 ? candidates.slice(0, settings.cap) : candidates;
-
+    const toQueue = !scanInProgress && settings.cap > 0 ? filtered.slice(0, settings.cap) : filtered;
     const prevPagesDone = parseInt(await getSetting(env, "auto_unfollow_scan_pages_done", "0"), 10) || 0;
     const totalPagesDone = prevPagesDone + pagesFetched;
 
-    // Enqueue this batch
     const { enqueued, skipped } = await enqueueScheduledUnfollowItems(
       env,
       toQueue.map((f) => ({ did: f.did, followUri: f.followUri })),
     );
 
     console.log(
-      `[auto-unfollow] Batch: ${following.length} following checked, ${candidates.length} candidates, ${enqueued} enqueued (${skipped} already queued). Pages done: ${totalPagesDone}`,
+      `[auto-unfollow] Batch: ${totalChecked} following checked, ${filtered.length} non-followers, ${enqueued} enqueued (${skipped} skipped). Pages done: ${totalPagesDone}`,
     );
 
     if (followCursor) {
-      // More pages remaining — save cursor and page count for next tick
       await setSetting(env, "auto_unfollow_scan_cursor", followCursor);
       await setSetting(env, "auto_unfollow_scan_pages_done", String(totalPagesDone));
-      console.log(`[auto-unfollow] Scan paused at cursor — will resume next tick (${totalPagesDone} pages done)`);
     } else {
-      // Scan complete — clear cursor, record lastRun
       await setSetting(env, "auto_unfollow_scan_cursor", "");
       await setSetting(env, "auto_unfollow_scan_pages_done", "0");
       await setSetting(env, "auto_unfollow_last_run", new Date().toISOString());
-      console.log(
-        `[auto-unfollow] Scan complete after ${totalPagesDone} pages. Queue will drain ~10/cron at ~200/hr.`,
-      );
     }
   } catch (err) {
     console.error("[auto-unfollow] Fatal error:", err);
-    // Clear cursor on fatal error so next cron starts fresh rather than looping on broken state
     await setSetting(env, "auto_unfollow_scan_cursor", "").catch(() => {});
     await setSetting(env, "auto_unfollow_scan_pages_done", "0").catch(() => {});
   }

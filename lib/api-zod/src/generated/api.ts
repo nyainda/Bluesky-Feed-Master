@@ -33,15 +33,32 @@ export const ListFeedsResponseItem = zod.object({
   "filterConfig": zod.object({
   "matchMode": zod.enum(['any', 'all']).optional(),
   "excludeKeywords": zod.array(zod.string()).optional(),
+  "regexPatterns": zod.array(zod.string()).optional(),
+  "includeDomains": zod.array(zod.string()).optional(),
+  "excludeDomains": zod.array(zod.string()).optional(),
   "langs": zod.array(zod.string()).optional(),
   "mediaOnly": zod.enum(['all', 'images', 'video', 'links', 'alt_text']).optional(),
   "excludeReplies": zod.boolean().optional(),
+  "threadsOnly": zod.boolean().optional(),
   "minChars": zod.number().optional(),
+  "minWords": zod.number().optional(),
+  "maxHashtags": zod.number().optional(),
   "minLikes": zod.number().optional(),
   "minAuthorScore": zod.number().optional(),
+  "maxPostsPerAuthor": zod.number().optional(),
   "allowedAuthors": zod.array(zod.string()).optional(),
   "blockedAuthors": zod.array(zod.string()).optional(),
-  "sourceLists": zod.array(zod.string()).optional()
+  "sourceLists": zod.array(zod.string()).optional(),
+  "pinnedPostUris": zod.array(zod.string()).optional(),
+  "gravity": zod.number().optional(),
+  "weights": zod.object({
+  "likes": zod.number().optional(),
+  "reposts": zod.number().optional(),
+  "replies": zod.number().optional(),
+  "quotes": zod.number().optional(),
+  "author": zod.number().optional(),
+  "recency": zod.number().optional()
+}).optional()
 }).optional(),
   "publishedAt": zod.string().nullish(),
   "postCount": zod.number(),
@@ -65,15 +82,32 @@ export const CreateFeedBody = zod.object({
   "filterConfig": zod.object({
   "matchMode": zod.enum(['any', 'all']).optional(),
   "excludeKeywords": zod.array(zod.string()).optional(),
+  "regexPatterns": zod.array(zod.string()).optional(),
+  "includeDomains": zod.array(zod.string()).optional(),
+  "excludeDomains": zod.array(zod.string()).optional(),
   "langs": zod.array(zod.string()).optional(),
   "mediaOnly": zod.enum(['all', 'images', 'video', 'links', 'alt_text']).optional(),
   "excludeReplies": zod.boolean().optional(),
+  "threadsOnly": zod.boolean().optional(),
   "minChars": zod.number().optional(),
+  "minWords": zod.number().optional(),
+  "maxHashtags": zod.number().optional(),
   "minLikes": zod.number().optional(),
   "minAuthorScore": zod.number().optional(),
+  "maxPostsPerAuthor": zod.number().optional(),
   "allowedAuthors": zod.array(zod.string()).optional(),
   "blockedAuthors": zod.array(zod.string()).optional(),
-  "sourceLists": zod.array(zod.string()).optional()
+  "sourceLists": zod.array(zod.string()).optional(),
+  "pinnedPostUris": zod.array(zod.string()).optional(),
+  "gravity": zod.number().optional(),
+  "weights": zod.object({
+  "likes": zod.number().optional(),
+  "reposts": zod.number().optional(),
+  "replies": zod.number().optional(),
+  "quotes": zod.number().optional(),
+  "author": zod.number().optional(),
+  "recency": zod.number().optional()
+}).optional()
 }).optional()
 })
 
@@ -88,15 +122,32 @@ export const CreateFeedResponse = zod.object({
   "filterConfig": zod.object({
   "matchMode": zod.enum(['any', 'all']).optional(),
   "excludeKeywords": zod.array(zod.string()).optional(),
+  "regexPatterns": zod.array(zod.string()).optional(),
+  "includeDomains": zod.array(zod.string()).optional(),
+  "excludeDomains": zod.array(zod.string()).optional(),
   "langs": zod.array(zod.string()).optional(),
   "mediaOnly": zod.enum(['all', 'images', 'video', 'links', 'alt_text']).optional(),
   "excludeReplies": zod.boolean().optional(),
+  "threadsOnly": zod.boolean().optional(),
   "minChars": zod.number().optional(),
+  "minWords": zod.number().optional(),
+  "maxHashtags": zod.number().optional(),
   "minLikes": zod.number().optional(),
   "minAuthorScore": zod.number().optional(),
+  "maxPostsPerAuthor": zod.number().optional(),
   "allowedAuthors": zod.array(zod.string()).optional(),
   "blockedAuthors": zod.array(zod.string()).optional(),
-  "sourceLists": zod.array(zod.string()).optional()
+  "sourceLists": zod.array(zod.string()).optional(),
+  "pinnedPostUris": zod.array(zod.string()).optional(),
+  "gravity": zod.number().optional(),
+  "weights": zod.object({
+  "likes": zod.number().optional(),
+  "reposts": zod.number().optional(),
+  "replies": zod.number().optional(),
+  "quotes": zod.number().optional(),
+  "author": zod.number().optional(),
+  "recency": zod.number().optional()
+}).optional()
 }).optional(),
   "publishedAt": zod.string().nullish(),
   "postCount": zod.number(),
@@ -126,15 +177,32 @@ export const GetFeedResponse = zod.object({
   "filterConfig": zod.object({
   "matchMode": zod.enum(['any', 'all']).optional(),
   "excludeKeywords": zod.array(zod.string()).optional(),
+  "regexPatterns": zod.array(zod.string()).optional(),
+  "includeDomains": zod.array(zod.string()).optional(),
+  "excludeDomains": zod.array(zod.string()).optional(),
   "langs": zod.array(zod.string()).optional(),
   "mediaOnly": zod.enum(['all', 'images', 'video', 'links', 'alt_text']).optional(),
   "excludeReplies": zod.boolean().optional(),
+  "threadsOnly": zod.boolean().optional(),
   "minChars": zod.number().optional(),
+  "minWords": zod.number().optional(),
+  "maxHashtags": zod.number().optional(),
   "minLikes": zod.number().optional(),
   "minAuthorScore": zod.number().optional(),
+  "maxPostsPerAuthor": zod.number().optional(),
   "allowedAuthors": zod.array(zod.string()).optional(),
   "blockedAuthors": zod.array(zod.string()).optional(),
-  "sourceLists": zod.array(zod.string()).optional()
+  "sourceLists": zod.array(zod.string()).optional(),
+  "pinnedPostUris": zod.array(zod.string()).optional(),
+  "gravity": zod.number().optional(),
+  "weights": zod.object({
+  "likes": zod.number().optional(),
+  "reposts": zod.number().optional(),
+  "replies": zod.number().optional(),
+  "quotes": zod.number().optional(),
+  "author": zod.number().optional(),
+  "recency": zod.number().optional()
+}).optional()
 }).optional(),
   "publishedAt": zod.string().nullish(),
   "postCount": zod.number(),
@@ -162,15 +230,32 @@ export const UpdateFeedBody = zod.object({
   "filterConfig": zod.object({
   "matchMode": zod.enum(['any', 'all']).optional(),
   "excludeKeywords": zod.array(zod.string()).optional(),
+  "regexPatterns": zod.array(zod.string()).optional(),
+  "includeDomains": zod.array(zod.string()).optional(),
+  "excludeDomains": zod.array(zod.string()).optional(),
   "langs": zod.array(zod.string()).optional(),
   "mediaOnly": zod.enum(['all', 'images', 'video', 'links', 'alt_text']).optional(),
   "excludeReplies": zod.boolean().optional(),
+  "threadsOnly": zod.boolean().optional(),
   "minChars": zod.number().optional(),
+  "minWords": zod.number().optional(),
+  "maxHashtags": zod.number().optional(),
   "minLikes": zod.number().optional(),
   "minAuthorScore": zod.number().optional(),
+  "maxPostsPerAuthor": zod.number().optional(),
   "allowedAuthors": zod.array(zod.string()).optional(),
   "blockedAuthors": zod.array(zod.string()).optional(),
-  "sourceLists": zod.array(zod.string()).optional()
+  "sourceLists": zod.array(zod.string()).optional(),
+  "pinnedPostUris": zod.array(zod.string()).optional(),
+  "gravity": zod.number().optional(),
+  "weights": zod.object({
+  "likes": zod.number().optional(),
+  "reposts": zod.number().optional(),
+  "replies": zod.number().optional(),
+  "quotes": zod.number().optional(),
+  "author": zod.number().optional(),
+  "recency": zod.number().optional()
+}).optional()
 }).optional()
 })
 
@@ -185,15 +270,32 @@ export const UpdateFeedResponse = zod.object({
   "filterConfig": zod.object({
   "matchMode": zod.enum(['any', 'all']).optional(),
   "excludeKeywords": zod.array(zod.string()).optional(),
+  "regexPatterns": zod.array(zod.string()).optional(),
+  "includeDomains": zod.array(zod.string()).optional(),
+  "excludeDomains": zod.array(zod.string()).optional(),
   "langs": zod.array(zod.string()).optional(),
   "mediaOnly": zod.enum(['all', 'images', 'video', 'links', 'alt_text']).optional(),
   "excludeReplies": zod.boolean().optional(),
+  "threadsOnly": zod.boolean().optional(),
   "minChars": zod.number().optional(),
+  "minWords": zod.number().optional(),
+  "maxHashtags": zod.number().optional(),
   "minLikes": zod.number().optional(),
   "minAuthorScore": zod.number().optional(),
+  "maxPostsPerAuthor": zod.number().optional(),
   "allowedAuthors": zod.array(zod.string()).optional(),
   "blockedAuthors": zod.array(zod.string()).optional(),
-  "sourceLists": zod.array(zod.string()).optional()
+  "sourceLists": zod.array(zod.string()).optional(),
+  "pinnedPostUris": zod.array(zod.string()).optional(),
+  "gravity": zod.number().optional(),
+  "weights": zod.object({
+  "likes": zod.number().optional(),
+  "reposts": zod.number().optional(),
+  "replies": zod.number().optional(),
+  "quotes": zod.number().optional(),
+  "author": zod.number().optional(),
+  "recency": zod.number().optional()
+}).optional()
 }).optional(),
   "publishedAt": zod.string().nullish(),
   "postCount": zod.number(),
@@ -745,6 +847,14 @@ export const ComposePostBody = zod.object({
   "uri": zod.string().optional(),
   "cid": zod.string().optional()
 }).optional(),
+  "externalCard": zod.object({
+  "uri": zod.string().optional(),
+  "title": zod.string().optional(),
+  "description": zod.string().optional()
+}).optional(),
+  "threadgate": zod.enum(['everyone', 'mentioned', 'following', 'nobody', 'list']).optional(),
+  "threadgateListUri": zod.string().optional(),
+  "disableQuotes": zod.boolean().optional(),
   "images": zod.array(zod.object({
   "dataBase64": zod.string().optional(),
   "mimeType": zod.string().optional(),
@@ -980,10 +1090,13 @@ export const SyncFeedListResponse = zod.object({
 
 
 /**
- * @summary Check whether ADMIN_API_KEY protection is enabled
+ * @summary Check authentication mode and multi-tenant registration status
  */
 export const GetAuthStatusResponse = zod.object({
-  "authRequired": zod.boolean()
+  "authRequired": zod.boolean(),
+  "adminKeyConfigured": zod.boolean().optional(),
+  "multiTenant": zod.boolean().optional(),
+  "registeredUsers": zod.number().optional()
 })
 
 
@@ -997,6 +1110,9 @@ export const GetMcpInfoResponse = zod.object({
   "transport": zod.string().optional(),
   "endpoint": zod.string().optional(),
   "requiresApiKey": zod.boolean().optional(),
+  "oauthDiscovery": zod.string().optional(),
+  "oauthProtectedResource": zod.string().optional(),
+  "scopesSupported": zod.array(zod.string()).optional(),
   "tools": zod.array(zod.object({
   "name": zod.string().optional(),
   "description": zod.string().optional(),
@@ -1059,6 +1175,422 @@ export const PreviewStarterPackResponse = zod.object({
   "members": zod.array(zod.object({
 
 }).passthrough()).optional()
+})
+
+
+/**
+ * @summary Dry-run feed algorithm simulator without writing to D1
+ */
+export const SimulateFeedParams = zod.object({
+  "id": zod.coerce.number()
+})
+
+export const SimulateFeedBody = zod.object({
+  "rankingMode": zod.string().optional(),
+  "filterConfig": zod.object({
+  "matchMode": zod.enum(['any', 'all']).optional(),
+  "excludeKeywords": zod.array(zod.string()).optional(),
+  "regexPatterns": zod.array(zod.string()).optional(),
+  "includeDomains": zod.array(zod.string()).optional(),
+  "excludeDomains": zod.array(zod.string()).optional(),
+  "langs": zod.array(zod.string()).optional(),
+  "mediaOnly": zod.enum(['all', 'images', 'video', 'links', 'alt_text']).optional(),
+  "excludeReplies": zod.boolean().optional(),
+  "threadsOnly": zod.boolean().optional(),
+  "minChars": zod.number().optional(),
+  "minWords": zod.number().optional(),
+  "maxHashtags": zod.number().optional(),
+  "minLikes": zod.number().optional(),
+  "minAuthorScore": zod.number().optional(),
+  "maxPostsPerAuthor": zod.number().optional(),
+  "allowedAuthors": zod.array(zod.string()).optional(),
+  "blockedAuthors": zod.array(zod.string()).optional(),
+  "sourceLists": zod.array(zod.string()).optional(),
+  "pinnedPostUris": zod.array(zod.string()).optional(),
+  "gravity": zod.number().optional(),
+  "weights": zod.object({
+  "likes": zod.number().optional(),
+  "reposts": zod.number().optional(),
+  "replies": zod.number().optional(),
+  "quotes": zod.number().optional(),
+  "author": zod.number().optional(),
+  "recency": zod.number().optional()
+}).optional()
+}).optional(),
+  "limit": zod.number().optional()
+})
+
+export const SimulateFeedResponse = zod.object({
+  "ok": zod.boolean().optional(),
+  "feedId": zod.number().optional(),
+  "mode": zod.string().optional(),
+  "rankingMode": zod.string().optional(),
+  "candidateCount": zod.number().optional(),
+  "posts": zod.array(zod.object({
+  "rank": zod.number().optional(),
+  "uri": zod.string().optional(),
+  "author": zod.string().optional(),
+  "text": zod.string().optional(),
+  "likes": zod.number().optional(),
+  "reposts": zod.number().optional(),
+  "replies": zod.number().optional(),
+  "indexedAt": zod.string().optional(),
+  "finalScore": zod.number().optional(),
+  "qualityScore": zod.number().optional(),
+  "computedAt": zod.string().optional(),
+  "breakdown": zod.object({
+
+}).passthrough().optional()
+})).optional()
+})
+
+
+/**
+ * @summary Inspect persisted per-factor ranking breakdown for top posts in a feed
+ */
+export const ExplainFeedRankingsParams = zod.object({
+  "id": zod.coerce.number()
+})
+
+export const ExplainFeedRankingsResponse = zod.object({
+  "ok": zod.boolean().optional(),
+  "feedId": zod.number().optional(),
+  "mode": zod.string().optional(),
+  "rankingMode": zod.string().optional(),
+  "candidateCount": zod.number().optional(),
+  "posts": zod.array(zod.object({
+  "rank": zod.number().optional(),
+  "uri": zod.string().optional(),
+  "author": zod.string().optional(),
+  "text": zod.string().optional(),
+  "likes": zod.number().optional(),
+  "reposts": zod.number().optional(),
+  "replies": zod.number().optional(),
+  "indexedAt": zod.string().optional(),
+  "finalScore": zod.number().optional(),
+  "qualityScore": zod.number().optional(),
+  "computedAt": zod.string().optional(),
+  "breakdown": zod.object({
+
+}).passthrough().optional()
+})).optional()
+})
+
+
+/**
+ * @summary Get current multi-tenant session & scopes
+ */
+export const GetAuthSessionResponse = zod.object({
+  "authenticated": zod.boolean().optional(),
+  "authRequired": zod.boolean().optional(),
+  "hasPasswordedUsers": zod.boolean().optional(),
+  "adminKeyConfigured": zod.boolean().optional(),
+  "tenant": zod.object({
+  "id": zod.string().optional(),
+  "slug": zod.string().optional(),
+  "email": zod.string().nullish(),
+  "displayName": zod.string().optional(),
+  "role": zod.string().optional(),
+  "plan": zod.string().optional(),
+  "bskyHandle": zod.string().nullish(),
+  "bskyDid": zod.string().nullish()
+}).nullish(),
+  "scopes": zod.array(zod.string()).optional()
+})
+
+
+/**
+ * @summary Sign in with workspace email/slug + password OR Bluesky handle + App Password
+ */
+export const LoginAccountBody = zod.object({
+  "identifier": zod.string().optional(),
+  "password": zod.string().optional(),
+  "bskyHandle": zod.string().optional(),
+  "bskyAppPassword": zod.string().optional()
+})
+
+export const LoginAccountResponse = zod.object({
+  "ok": zod.boolean().optional(),
+  "sessionToken": zod.string().optional(),
+  "expiresAt": zod.string().optional(),
+  "tenant": zod.object({
+  "id": zod.string().optional(),
+  "slug": zod.string().optional(),
+  "email": zod.string().nullish(),
+  "displayName": zod.string().optional(),
+  "role": zod.string().optional(),
+  "plan": zod.string().optional(),
+  "bskyHandle": zod.string().nullish(),
+  "bskyDid": zod.string().nullish()
+}).optional()
+})
+
+
+/**
+ * @summary Create a new multi-tenant workspace account
+ */
+export const RegisterAccountBody = zod.object({
+  "email": zod.string(),
+  "password": zod.string(),
+  "displayName": zod.string().optional(),
+  "slug": zod.string().optional(),
+  "bskyHandle": zod.string().optional(),
+  "bskyAppPassword": zod.string().optional()
+})
+
+export const RegisterAccountResponse = zod.object({
+  "ok": zod.boolean().optional(),
+  "sessionToken": zod.string().optional(),
+  "expiresAt": zod.string().optional(),
+  "tenant": zod.object({
+  "id": zod.string().optional(),
+  "slug": zod.string().optional(),
+  "email": zod.string().nullish(),
+  "displayName": zod.string().optional(),
+  "role": zod.string().optional(),
+  "plan": zod.string().optional(),
+  "bskyHandle": zod.string().nullish(),
+  "bskyDid": zod.string().nullish()
+}).optional()
+})
+
+
+/**
+ * @summary Revoke current bearer session
+ */
+export const LogoutSessionResponse = zod.object({
+  "ok": zod.boolean().optional()
+})
+
+
+/**
+ * @summary Link or update encrypted Bluesky App Password for active tenant
+ */
+export const ConnectBlueskyAccountBody = zod.object({
+  "bskyHandle": zod.string(),
+  "bskyAppPassword": zod.string()
+})
+
+export const ConnectBlueskyAccountResponse = zod.object({
+  "ok": zod.boolean().optional(),
+  "bskyHandle": zod.string().optional(),
+  "bskyDid": zod.string().nullish()
+})
+
+
+/**
+ * @summary List scoped API & MCP tokens for the active tenant
+ */
+export const ListApiTokensResponse = zod.object({
+  "tokens": zod.array(zod.object({
+  "id": zod.string().optional(),
+  "name": zod.string().optional(),
+  "tokenPrefix": zod.string().optional(),
+  "scopes": zod.array(zod.string()).optional(),
+  "lastUsedAt": zod.string().nullish(),
+  "expiresAt": zod.string().nullish(),
+  "revokedAt": zod.string().nullish(),
+  "createdAt": zod.string().optional()
+})).optional()
+})
+
+
+/**
+ * @summary Mint a new scoped API / MCP bearer token
+ */
+export const CreateApiTokenBody = zod.object({
+  "name": zod.string().optional(),
+  "scopes": zod.array(zod.string()).optional(),
+  "expiresInDays": zod.number().optional()
+})
+
+export const CreateApiTokenResponse = zod.object({
+  "ok": zod.boolean().optional(),
+  "id": zod.string().optional(),
+  "name": zod.string().optional(),
+  "token": zod.string().optional(),
+  "tokenPrefix": zod.string().optional(),
+  "scopes": zod.array(zod.string()).optional(),
+  "expiresAt": zod.string().nullish()
+})
+
+
+/**
+ * @summary Revoke an API / MCP token by ID
+ */
+export const RevokeApiTokenParams = zod.object({
+  "id": zod.coerce.string()
+})
+
+export const RevokeApiTokenResponse = zod.object({
+  "ok": zod.boolean().optional()
+})
+
+
+/**
+ * @summary List VIP accounts protected from auto-unfollow
+ */
+export const ListAudienceWhitelistResponse = zod.object({
+  "ok": zod.boolean().optional(),
+  "items": zod.array(zod.object({
+  "id": zod.number().optional(),
+  "did": zod.string().optional(),
+  "handle": zod.string().optional(),
+  "reason": zod.string().optional(),
+  "created_at": zod.string().optional()
+})).optional()
+})
+
+
+/**
+ * @summary Protect a Bluesky handle or DID from unfollow automation
+ */
+export const AddAudienceWhitelistBody = zod.object({
+  "actor": zod.string().optional(),
+  "did": zod.string().optional(),
+  "handle": zod.string().optional(),
+  "reason": zod.string().optional()
+})
+
+export const AddAudienceWhitelistResponse = zod.object({
+  "ok": zod.boolean().optional(),
+  "did": zod.string().optional(),
+  "handle": zod.string().optional()
+})
+
+
+/**
+ * @summary Remove an account from the VIP whitelist
+ */
+export const RemoveAudienceWhitelistParams = zod.object({
+  "did": zod.coerce.string()
+})
+
+export const RemoveAudienceWhitelistResponse = zod.object({
+  "ok": zod.boolean().optional()
+})
+
+
+/**
+ * @summary Discover top engaging authors inside one of your feeds
+ */
+export const MineFeedAuthorsBody = zod.object({
+  "feedId": zod.number(),
+  "queueToFollow": zod.boolean().optional(),
+  "limit": zod.number().optional()
+})
+
+export const MineFeedAuthorsResponse = zod.object({
+  "ok": zod.boolean().optional(),
+  "feedRecordName": zod.string().optional(),
+  "authors": zod.array(zod.object({
+  "did": zod.string().optional(),
+  "handle": zod.string().optional(),
+  "displayName": zod.string().nullish(),
+  "avatar": zod.string().nullish(),
+  "followersCount": zod.number().optional(),
+  "followsCount": zod.number().optional(),
+  "feedPosts7d": zod.number().optional(),
+  "feedEngagement7d": zod.number().optional(),
+  "authorScore": zod.number().optional()
+})).optional(),
+  "enqueued": zod.number().optional(),
+  "skipped": zod.number().optional()
+})
+
+
+/**
+ * @summary Compare shared vs unique members across two Starter Packs or Lists
+ */
+export const GetStarterPackOverlapQueryParams = zod.object({
+  "uriA": zod.coerce.string(),
+  "uriB": zod.coerce.string()
+})
+
+export const GetStarterPackOverlapResponse = zod.object({
+  "ok": zod.boolean().optional(),
+  "packA": zod.object({
+  "name": zod.string().optional(),
+  "count": zod.number().optional()
+}).optional(),
+  "packB": zod.object({
+  "name": zod.string().optional(),
+  "count": zod.number().optional()
+}).optional(),
+  "shared": zod.array(zod.object({
+  "did": zod.string().optional(),
+  "handle": zod.string().optional(),
+  "displayName": zod.string().nullish(),
+  "avatar": zod.string().nullish()
+})).optional(),
+  "onlyInA": zod.array(zod.object({
+  "did": zod.string().optional(),
+  "handle": zod.string().optional(),
+  "displayName": zod.string().nullish(),
+  "avatar": zod.string().nullish()
+})).optional(),
+  "onlyInB": zod.array(zod.object({
+  "did": zod.string().optional(),
+  "handle": zod.string().optional(),
+  "displayName": zod.string().nullish(),
+  "avatar": zod.string().nullish()
+})).optional()
+})
+
+
+/**
+ * @summary Live Bluesky trending topics and popular feed generators
+ */
+export const GetBlueskyTrendsQueryParams = zod.object({
+  "limit": zod.coerce.number().optional()
+})
+
+export const GetBlueskyTrendsResponse = zod.object({
+  "ok": zod.boolean().optional(),
+  "topics": zod.array(zod.object({
+  "topic": zod.string().optional(),
+  "description": zod.string().optional(),
+  "link": zod.string().optional()
+})).optional(),
+  "popularFeeds": zod.array(zod.object({
+  "uri": zod.string().optional(),
+  "cid": zod.string().optional(),
+  "displayName": zod.string().optional(),
+  "description": zod.string().nullish(),
+  "avatar": zod.string().nullish(),
+  "likeCount": zod.number().optional(),
+  "creatorHandle": zod.string().optional(),
+  "creatorDid": zod.string().optional()
+})).optional()
+})
+
+
+/**
+ * @summary Inspect any public Bluesky feed and extract cloneable keyword ideas
+ */
+export const InspectBlueskyFeedQueryParams = zod.object({
+  "uri": zod.coerce.string()
+})
+
+export const InspectBlueskyFeedResponse = zod.object({
+  "ok": zod.boolean().optional(),
+  "feed": zod.object({
+  "uri": zod.string().optional(),
+  "displayName": zod.string().optional(),
+  "description": zod.string().nullish(),
+  "likeCount": zod.number().optional(),
+  "creatorHandle": zod.string().optional()
+}).optional(),
+  "suggestedKeywords": zod.array(zod.string()).optional(),
+  "posts": zod.array(zod.object({
+  "uri": zod.string().optional(),
+  "authorHandle": zod.string().optional(),
+  "authorDid": zod.string().optional(),
+  "text": zod.string().optional(),
+  "likes": zod.number().optional(),
+  "reposts": zod.number().optional(),
+  "replies": zod.number().optional()
+})).optional()
 })
 
 

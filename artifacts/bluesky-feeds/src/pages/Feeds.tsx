@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import PageHeader from "@/components/PageHeader";
 import ApiErrorAlert from "@/components/ApiErrorAlert";
+import BlueskyRadarModal from "@/components/feeds/BlueskyRadarModal";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
@@ -56,6 +57,8 @@ import { cn } from "@/lib/utils";
 const RANKING_PRESETS = [
   { id: "balanced", title: "Balanced Quality", desc: "Engagement + author trust + recency decay + interaction feedback" },
   { id: "velocity", title: "Rising Velocity", desc: "Boosts fast-accelerating new discussions cleanly" },
+  { id: "gravity", title: "Gravity Viral", desc: "HackerNews-style engagement divided by (age + 2)^G" },
+  { id: "discussion", title: "Deep Discussion", desc: "Prioritizes replies, quotes & substantive posts" },
   { id: "chronological", title: "Chronological", desc: "Pure reverse-chronological live stream" },
   { id: "curated", title: "Curated Editorial", desc: "Heavily rewards author quality & list allowlists" },
 ] as const;
@@ -77,12 +80,15 @@ export default function Feeds() {
   const [viewMode, setViewMode] = useState<"cards" | "table">("cards");
 
   // Create Feed Wizard state
+  const [radarOpen, setRadarOpen] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [displayName, setDisplayName] = useState("");
   const [recordName, setRecordName] = useState("");
   const [slugManual, setSlugManual] = useState(false);
   const [description, setDescription] = useState("");
-  const [rankingMode, setRankingMode] = useState<"balanced" | "chronological" | "velocity" | "curated">("balanced");
+  const [rankingMode, setRankingMode] = useState<
+    "balanced" | "chronological" | "velocity" | "curated" | "gravity" | "discussion"
+  >("balanced");
   const [includeKeywordsRaw, setIncludeKeywordsRaw] = useState("");
   const [excludeKeywordsRaw, setExcludeKeywordsRaw] = useState("");
   const [selectedLangs, setSelectedLangs] = useState<string[]>([]);
@@ -217,10 +223,16 @@ export default function Feeds() {
         title="Custom Bluesky Feeds"
         description="Build keyword rules, exclusion filters, ranking presets, and Starter Pack allowlists for each feed generator."
         actions={
-          <Button onClick={() => setCreateOpen(true)} className="gap-1.5 shadow-sm">
-            <Plus className="h-4 w-4" />
-            Create Feed
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button variant="outline" onClick={() => setRadarOpen(true)} className="gap-1.5">
+              <Sparkles className="h-4 w-4 text-amber-500" />
+              Trends Radar
+            </Button>
+            <Button onClick={() => setCreateOpen(true)} className="gap-1.5 shadow-sm">
+              <Plus className="h-4 w-4" />
+              Create Feed
+            </Button>
+          </div>
         }
       />
 
@@ -596,6 +608,17 @@ export default function Feeds() {
       </Dialog>
 
       {/* Delete Confirmation */}
+      <BlueskyRadarModal
+        open={radarOpen}
+        onOpenChange={setRadarOpen}
+        onAdoptTemplate={(preset) => {
+          handleNameChange(preset.name);
+          setDescription(preset.description ?? "");
+          setIncludeKeywordsRaw(preset.keywords.join(", "));
+          setCreateOpen(true);
+        }}
+      />
+
       <AlertDialog open={Boolean(deleteTarget)} onOpenChange={(o) => !o && setDeleteTarget(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
