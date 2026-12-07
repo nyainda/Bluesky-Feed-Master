@@ -77,6 +77,23 @@ export function normalizeRankingMode(raw: unknown): RankingMode {
   return VALID_RANKING_MODES.has(s) ? s : "balanced";
 }
 
+/**
+ * Clamp user-supplied `record.createdAt` so spoofed future/invalid timestamps (e.g. year 3002 spam)
+ * cannot permanently pin posts at the top of reverse-chronological feeds.
+ */
+export function clampPostTimestamp(
+  raw: unknown,
+  fallbackIso = new Date().toISOString(),
+  nowMs = Date.now(),
+): string {
+  if (typeof raw !== "string" || !raw.trim()) return fallbackIso;
+  const parsedMs = Date.parse(raw);
+  if (!Number.isFinite(parsedMs) || parsedMs > nowMs + 5 * 60_000 || parsedMs < 1_500_000_000_000) {
+    return fallbackIso;
+  }
+  return new Date(parsedMs).toISOString();
+}
+
 function cleanStrList(arr: unknown, lower = false, limit = 100): string[] {
   if (!Array.isArray(arr)) return [];
   const seen = new Set<string>();

@@ -111,10 +111,13 @@ export function scoreFeedCandidates(
       return true;
     })
     .map((post) => {
-      const createdMs = new Date(
+      const rawCreatedMs = new Date(
         post.indexed_at.includes("T") ? post.indexed_at : `${post.indexed_at.replace(" ", "T")}Z`,
       ).getTime();
-      const ageMs = Math.max(60_000, nowMs - (Number.isFinite(createdMs) ? createdMs : nowMs));
+      const isSpoofedTimestamp = !Number.isFinite(rawCreatedMs) || rawCreatedMs > nowMs + 5 * 60_000;
+      const ageMs = isSpoofedTimestamp
+        ? 72 * 3_600_000
+        : Math.max(60_000, nowMs - rawCreatedMs);
       const ageMinutes = Math.max(1, ageMs / 60_000);
       const ageHours = ageMinutes / 60;
 

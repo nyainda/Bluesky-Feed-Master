@@ -145,26 +145,46 @@ route.get("/feeds/:id/interactions", async (c) => {
   const [feed] = await db.select().from(feedsTable).where(eq(feedsTable.id, id));
   if (!feed) return c.json({ error: "Feed not found" }, 404);
 
+  const feedUri = c.env.FEEDGEN_PUBLISHER_DID
+    ? `at://${c.env.FEEDGEN_PUBLISHER_DID}/app.bsky.feed.generator/${feed.recordName}`
+    : feed.recordName;
+
   try {
     const res = await c.env.DB.prepare(
       `SELECT event, COUNT(*) AS cnt
        FROM feed_interactions
-       WHERE feed_uri = ?
+       WHERE feed_uri = ? OR feed_uri LIKE ?
        GROUP BY event`,
     )
-      .bind(feed.recordName)
+      .bind(feed.recordName, `%/${feed.recordName}`)
       .all<{ event: string; cnt: number }>();
+
+    const events = (res.results ?? []).map((r) => ({
+      event: r.event.split("#").pop() ?? r.event,
+      count: Number(r.cnt),
+    }));
+    const summary: Record<string, number> = {};
+    for (const r of res.results ?? []) {
+      summary[r.event] = Number(r.cnt);
+    }
 
     return c.json({
       feedId: feed.id,
+      feedUri,
       recordName: feed.recordName,
-      events: (res.results ?? []).map((r) => ({
-        event: r.event.split("#").pop() ?? r.event,
-        count: Number(r.cnt),
-      })),
+      summary,
+      events,
+      recent: [],
     });
   } catch {
-    return c.json({ feedId: feed.id, recordName: feed.recordName, events: [] });
+    return c.json({
+      feedId: feed.id,
+      feedUri,
+      recordName: feed.recordName,
+      summary: {},
+      events: [],
+      recent: [],
+    });
   }
 });
 

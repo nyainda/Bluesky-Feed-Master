@@ -153,8 +153,11 @@ app.post("/api/admin/migrate", async (c) => {
     await db.prepare("CREATE TABLE IF NOT EXISTS d1_budget_daily (day TEXT PRIMARY KEY, rows_read INTEGER NOT NULL DEFAULT 0, rows_written INTEGER NOT NULL DEFAULT 0, queries INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL DEFAULT (datetime('now')))").run();
 
     // V3 Multi-Tenant Auth, Scoped MCP API Tokens, OAuth 2.1 & VIP Whitelist tables
-    await db.prepare("CREATE TABLE IF NOT EXISTS tenants (id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, email TEXT UNIQUE, display_name TEXT NOT NULL DEFAULT 'Workspace Owner', password_hash TEXT, bsky_handle TEXT, bsky_did TEXT, bsky_app_password_enc TEXT, role TEXT NOT NULL DEFAULT 'user', plan TEXT NOT NULL DEFAULT 'free', created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now')))").run();
-    await db.prepare("INSERT OR IGNORE INTO tenants (id, slug, email, display_name, bsky_handle, bsky_did, role, plan) VALUES ('default', 'owner', 'owner@feedforge.local', 'Workspace Owner', ?, ?, 'owner', 'pro')").bind(c.env.BLUESKY_HANDLE || null, c.env.FEEDGEN_PUBLISHER_DID || null).run();
+    await db.prepare("CREATE TABLE IF NOT EXISTS tenants (id TEXT PRIMARY KEY, slug TEXT NOT NULL UNIQUE, email TEXT UNIQUE, display_name TEXT NOT NULL DEFAULT 'Workspace Owner', password_hash TEXT, bsky_handle TEXT, bsky_did TEXT, bsky_app_password_enc TEXT, role TEXT NOT NULL DEFAULT 'user', plan TEXT NOT NULL DEFAULT 'free', is_active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now')))").run();
+    try {
+      await db.prepare("ALTER TABLE tenants ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1").run();
+    } catch { /* column exists */ }
+    await db.prepare("INSERT OR IGNORE INTO tenants (id, slug, email, display_name, bsky_handle, bsky_did, role, plan, is_active) VALUES ('default', 'owner', 'owner@feedforge.local', 'Workspace Owner', ?, ?, 'owner', 'pro', 1)").bind(c.env.BLUESKY_HANDLE || null, c.env.FEEDGEN_PUBLISHER_DID || null).run();
     await db.prepare("CREATE TABLE IF NOT EXISTS user_sessions (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE, token_hash TEXT NOT NULL UNIQUE, expires_at TEXT NOT NULL, user_agent TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')))").run();
     await db.prepare("CREATE INDEX IF NOT EXISTS idx_user_sessions_expires ON user_sessions(expires_at)").run();
     await db.prepare("CREATE TABLE IF NOT EXISTS api_tokens (id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE, name TEXT NOT NULL, token_prefix TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, scopes_json TEXT NOT NULL DEFAULT '[\"feeds:read\",\"mcp:use\"]', last_used_at TEXT, expires_at TEXT, revoked_at TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')))").run();
@@ -165,9 +168,12 @@ app.post("/api/admin/migrate", async (c) => {
     await db.prepare("CREATE INDEX IF NOT EXISTS idx_feeds_tenant ON feeds(tenant_id, is_active)").run();
     await db.prepare("CREATE INDEX IF NOT EXISTS idx_scheduled_posts_tenant ON scheduled_posts(tenant_id, scheduled_at)").run();
 
-    // Heal any SQLite DQS literal column strings written before V2 migration was applied
+    // Heal any SQLite DQS literal column strings & spoofed future timestamps (e.g. year 3002 spam)
     await db.prepare("UPDATE feeds SET ranking_mode = 'balanced' WHERE ranking_mode = 'ranking_mode' OR ranking_mode IS NULL OR ranking_mode = ''").run();
     await db.prepare("UPDATE feeds SET filter_config_json = '{}' WHERE filter_config_json = 'filter_config_json' OR filter_config_json IS NULL OR filter_config_json = ''").run();
+    await db.prepare("UPDATE indexed_posts SET indexed_at = datetime('now', '-7 days') WHERE indexed_at > datetime('now', '+1 day')").run().catch(() => {});
+    await db.prepare("UPDATE post_tags SET indexed_at = datetime('now', '-7 days') WHERE indexed_at > datetime('now', '+1 day')").run().catch(() => {});
+    await db.prepare("DELETE FROM feed_ranked_posts WHERE post_uri IN (SELECT uri FROM indexed_posts WHERE indexed_at <= datetime('now', '-6 days') AND id > 0)").run().catch(() => {});
 
     const backfill = await runPostTagsBackfill(c.env, 500);
     await refreshFeedStatsCache(c.env);

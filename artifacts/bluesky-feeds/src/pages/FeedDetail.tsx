@@ -110,11 +110,18 @@ export default function FeedDetail() {
   const { data: suggestions } = useQuery({
     queryKey: [`/api/feeds/${feedId}/keyword-suggestions`],
     queryFn: () =>
-      apiJson<{ suggestions: Array<{ word: string; count: number }> }>(
-        `/api/feeds/${feedId}/keyword-suggestions`,
-      ),
+      apiJson<
+        | Array<{ word: string; count: number }>
+        | { suggestions?: Array<{ word: string; count: number }> }
+      >(`/api/feeds/${feedId}/keyword-suggestions`),
     enabled: feedId > 0,
   });
+
+  const suggestionItems = Array.isArray(suggestions)
+    ? suggestions
+    : Array.isArray(suggestions?.suggestions)
+      ? suggestions.suggestions
+      : [];
 
   const { data: autoAmplify, refetch: refetchAmplify } = useQuery({
     queryKey: [`/api/feeds/${feedId}/auto-amplify`],
@@ -297,8 +304,11 @@ export default function FeedDetail() {
     }
   }
 
-  const includeKws = keywords.filter((k) => (k.kind || "include") === "include");
-  const excludeKws = keywords.filter((k) => k.kind === "exclude");
+  const safeKeywords = Array.isArray(keywords) ? keywords : [];
+  const safeTopAuthors = Array.isArray(topAuthors) ? topAuthors : [];
+  const safeHourly = Array.isArray(hourly) ? hourly : [];
+  const includeKws = safeKeywords.filter((k) => (k.kind || "include") === "include");
+  const excludeKws = safeKeywords.filter((k) => k.kind === "exclude");
 
   return (
     <div className="space-y-6">
@@ -471,7 +481,7 @@ export default function FeedDetail() {
                 </Card>
 
                 {/* Co-occurring Keyword Suggestions */}
-                {suggestions && suggestions.suggestions.length > 0 && (
+                {suggestionItems.length > 0 && (
                   <Card>
                     <CardHeader className="pb-2">
                       <CardTitle className="flex items-center gap-2 text-sm">
@@ -483,7 +493,7 @@ export default function FeedDetail() {
                       </CardDescription>
                     </CardHeader>
                     <CardContent className="flex flex-wrap gap-1.5">
-                      {suggestions.suggestions.map((s) => (
+                      {suggestionItems.map((s) => (
                         <Button
                           key={s.word}
                           type="button"
@@ -530,22 +540,36 @@ export default function FeedDetail() {
                     </CardDescription>
                   </CardHeader>
                   <CardContent>
-                    {!interactions || Object.keys(interactions.summary ?? {}).length === 0 ? (
-                      <p className="py-4 text-xs text-muted-foreground">
-                        No user interaction feedback logged yet. Re-publish your feed with `acceptsInteractions` enabled to start collecting signals.
-                      </p>
-                    ) : (
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                        {Object.entries(interactions.summary ?? {}).map(([evt, cnt]) => (
-                          <div key={evt} className="rounded-lg border bg-muted/30 p-3">
-                            <div className="font-mono text-lg font-bold tabular-nums">{cnt}</div>
-                            <div className="truncate text-[11px] text-muted-foreground">
-                              {evt.split("#").pop() || evt}
+                    {(() => {
+                      const rawEvents = (
+                        interactions as { events?: Array<{ event: string; count: number }> } | undefined
+                      )?.events;
+                      const summaryMap: Record<string, number> =
+                        interactions?.summary && Object.keys(interactions.summary).length > 0
+                          ? interactions.summary
+                          : Array.isArray(rawEvents)
+                            ? Object.fromEntries(rawEvents.map((e) => [e.event, e.count]))
+                            : {};
+                      if (Object.keys(summaryMap).length === 0) {
+                        return (
+                          <p className="py-4 text-xs text-muted-foreground">
+                            No user interaction feedback logged yet. Re-publish your feed with `acceptsInteractions` enabled to start collecting signals.
+                          </p>
+                        );
+                      }
+                      return (
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                          {Object.entries(summaryMap).map(([evt, cnt]) => (
+                            <div key={evt} className="rounded-lg border bg-muted/30 p-3">
+                              <div className="font-mono text-lg font-bold tabular-nums">{cnt}</div>
+                              <div className="truncate text-[11px] text-muted-foreground">
+                                {evt.split("#").pop() || evt}
+                              </div>
                             </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
+                          ))}
+                        </div>
+                      );
+                    })()}
                   </CardContent>
                 </Card>
 
@@ -555,7 +579,7 @@ export default function FeedDetail() {
                   </CardHeader>
                   <CardContent className="h-52">
                     <ResponsiveContainer width="100%" height="100%">
-                      <BarChart data={hourly} margin={{ top: 8, right: 8, left: -18, bottom: 0 }}>
+                      <BarChart data={safeHourly} margin={{ top: 8, right: 8, left: -18, bottom: 0 }}>
                         <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" vertical={false} />
                         <XAxis
                           dataKey="hour"
@@ -582,10 +606,10 @@ export default function FeedDetail() {
                     <CardTitle className="text-base">Top Authors in Feed</CardTitle>
                   </CardHeader>
                   <CardContent className="space-y-2">
-                    {topAuthors.length === 0 ? (
+                    {safeTopAuthors.length === 0 ? (
                       <p className="text-xs text-muted-foreground">No author activity recorded yet.</p>
                     ) : (
-                      topAuthors.map((a) => (
+                      safeTopAuthors.map((a) => (
                         <div
                           key={a.did}
                           className="flex items-center justify-between rounded-lg border border-border/60 px-3 py-2 text-xs"

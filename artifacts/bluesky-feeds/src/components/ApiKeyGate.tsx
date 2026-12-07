@@ -73,7 +73,17 @@ export default function ApiKeyGate() {
     fetch(resolveApiUrl("/api/auth/session"), {
       headers: getStoredApiKey() ? { Authorization: `Bearer ${getStoredApiKey()}` } : undefined,
     })
-      .then((r) => (r.ok ? r.json() : null))
+      .then(async (r) => {
+        if (r.ok) return r.json();
+        if (r.status === 404) {
+          // Graceful fallback when frontend deploys ahead of V3 worker
+          const legacy = await fetch(resolveApiUrl("/api/auth/status"));
+          if (!legacy.ok) return null;
+          const legacyData = (await legacy.json()) as { authRequired?: boolean };
+          return { authRequired: legacyData.authRequired, authenticated: !legacyData.authRequired };
+        }
+        return null;
+      })
       .then((data: { authenticated?: boolean; authRequired?: boolean } | null) => {
         if (!data) return;
         if (data.authRequired && !data.authenticated) {
