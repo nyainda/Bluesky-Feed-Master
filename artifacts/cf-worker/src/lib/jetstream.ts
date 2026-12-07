@@ -18,6 +18,7 @@ import { batchMarkAuthorsDirty } from "./author-scoring";
 import { enqueueFollowItems, ensureFollowQueueTable } from "./scheduled-follow";
 import { recordD1Meta, refreshFeedStatsCache } from "./d1-metrics";
 import {
+  clampPostTimestamp,
   compileRegexPatterns,
   evaluateFeedMatch,
   extractPostFeatures,
@@ -284,12 +285,13 @@ export async function runJetstreamIndexer(
     if (existing) {
       for (const tag of matchingTags) existing.algoTags.add(tag);
     } else {
+      const eventIso = new Date(Math.round(event.time_us / 1_000)).toISOString();
       matchedByUri.set(uri, {
         uri,
         cid: commit.cid,
         author: event.did,
         text,
-        createdAt: record.createdAt ?? new Date(Math.round(event.time_us / 1_000)).toISOString(),
+        createdAt: clampPostTimestamp(record.createdAt, eventIso),
         algoTags: matchingTags,
         features,
       });

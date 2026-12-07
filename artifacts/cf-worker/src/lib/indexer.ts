@@ -4,6 +4,7 @@ import { batchMarkAuthorsDirty } from "./author-scoring";
 import { getAuthenticatedAgent } from "./bsky-session";
 import { recordD1Meta, refreshFeedStatsCache } from "./d1-metrics";
 import {
+  clampPostTimestamp,
   evaluateFeedMatch,
   extractPostFeatures,
   parseFeedFilterConfig,
@@ -170,7 +171,7 @@ export async function runIndexer(
         continue;
       }
 
-      const postCreatedAt = record?.createdAt ?? nowIso;
+      const postCreatedAt = clampPostTimestamp(record?.createdAt, nowIso);
 
       writeStmts.push(
         env.DB.prepare(

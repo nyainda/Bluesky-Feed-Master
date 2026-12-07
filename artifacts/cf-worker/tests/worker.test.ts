@@ -7,6 +7,7 @@ import {
   MEDIA_FLAG_LINK,
   MEDIA_FLAG_QUOTE,
   MEDIA_FLAG_VIDEO,
+  clampPostTimestamp,
   compileRegexPatterns,
   evaluateFeedMatch,
   extractPostFeatures,
@@ -484,4 +485,13 @@ test("V3 MCP handler enforces scoped permissions per tenant token", async () => 
   )) as { result: { isError: boolean; content: Array<{ text: string }> } };
   assert.equal(deniedWrite.result.isError, true);
   assert.ok(deniedWrite.result.content[0].text.includes("feeds:write"));
+});
+
+test("clampPostTimestamp rejects future/spoofed spam timestamps cleanly", () => {
+  const fallback = "2026-12-07T10:00:00.000Z";
+  const nowMs = Date.parse(fallback);
+  assert.equal(clampPostTimestamp("3002-00-00T12:35:33.532Z", fallback, nowMs), fallback);
+  assert.equal(clampPostTimestamp("2099-05-01T00:00:00.000Z", fallback, nowMs), fallback);
+  assert.equal(clampPostTimestamp("not-a-date", fallback, nowMs), fallback);
+  assert.equal(clampPostTimestamp("2026-12-07T09:50:00.000Z", fallback, nowMs), "2026-12-07T09:50:00.000Z");
 });
