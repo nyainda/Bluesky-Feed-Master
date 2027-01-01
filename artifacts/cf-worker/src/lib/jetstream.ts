@@ -386,7 +386,12 @@ export async function runJetstreamIndexer(
   }
 
   if (dirtyAuthorDids.length > 0) {
-    await batchMarkAuthorsDirty(env, dirtyAuthorDids).catch(() => {});
+    try {
+      await batchMarkAuthorsDirty(env, dirtyAuthorDids);
+    } catch (err) {
+      cursorSafe = false;
+      console.error("[jetstream] Failed to mark authors dirty:", err);
+    }
   }
 
   // ── Phase 5b: Queue new followers for follow-back ──────────────────────────
