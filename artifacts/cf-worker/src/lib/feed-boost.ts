@@ -61,12 +61,12 @@ function buildBoostText(feed: { displayName: string; description?: string | null
   const url = `https://bsky.app/profile/${publisherIdentifier}/feed/${feed.recordName}`;
   if (template) {
     return template
-      .replace(/\\{name\\}/g, feed.displayName)
-      .replace(/\\{url\\}/g, url)
-      .replace(/\\{description\\}/g, feed.description ?? "");
+      .replace(/\{name\}/g, feed.displayName)
+      .replace(/\{url\}/g, url)
+      .replace(/\{description\}/g, feed.description ?? "");
   }
   const descPart = feed.description ? ` — ${feed.description}` : "";
-  return `📡 Check out my custom Bluesky feed: "${feed.displayName}"${descPart}\\n\\n${url}`;
+  return `📡 Check out my custom Bluesky feed: "${feed.displayName}"${descPart}\n\n${url}`;
 }
 
 export async function runFeedBoost(env: Env): Promise<void> {
