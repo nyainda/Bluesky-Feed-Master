@@ -361,40 +361,85 @@ export async function precomputeFeedRankings(
     const validRows = scored.filter((row) => Number.isFinite(row.finalScore));
     const computedAt = new Date().toISOString();
 
-    const batchStmts: D1PreparedStatement[] = [
-      env.DB.prepare("DELETE FROM feed_ranked_posts WHERE feed_id = ?").bind(feed.id),
-      ...validRows.map((row) =>
-        env.DB.prepare(
-          `INSERT INTO feed_ranked_posts
-             (feed_id, post_uri, author_did, rank, final_score, quality_score, score_breakdown_json, computed_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        ).bind(
-          feed.id,
-          row.post.uri,
-          row.post.author,
-          row.rank,
-          row.finalScore,
-          row.qualityScore,
-          JSON.stringify(row.breakdown),
-          computedAt,
-        ),
+    // Upsert only changed ranking rows. The unique (feed_id, post_uri) index
+    // lets us preserve unchanged rows and their computed_at timestamps.
+    // Remove rows that are no longer in the newly computed result set.
+    const batchStmts: D1PreparedStatement[] = validRows.map((row) =>
+      env.DB.prepare(
+        `INSERT INTO feed_ranked_posts
+           (feed_id, post_uri, author_did, rank, final_score, quality_score, score_breakdown_json, computed_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(feed_id, post_uri) DO UPDATE SET
+           author_did = excluded.author_did,
+           rank = excluded.rank,
+           final_score = excluded.final_score,
+           quality_score = excluded.quality_score,
+           score_breakdown_json = excluded.score_breakdown_json,
+           computed_at = excluded.computed_at
+         WHERE feed_ranked_posts.author_did IS NOT excluded.author_did
+            OR feed_ranked_posts.rank IS NOT excluded.rank
+            OR feed_ranked_posts.final_score IS NOT excluded.final_score
+            OR feed_ranked_posts.quality_score IS NOT excluded.quality_score
+            OR feed_ranked_posts.score_breakdown_json IS NOT excluded.score_breakdown_json`,
+      ).bind(
+        feed.id,
+        row.post.uri,
+        row.post.author,
+        row.rank,
+        row.finalScore,
+        row.qualityScore,
+        JSON.stringify(row.breakdown),
+        computedAt,
       ),
-    ];
+    );
+
+    if (validRows.length > 0) {
+      const keepPlaceholders = validRows.map(() => "?").join(",");
+      batchStmts.push(
+        env.DB.prepare(
+          `DELETE FROM feed_ranked_posts
+           WHERE feed_id = ? AND post_uri NOT IN (${keepPlaceholders})`,
+        ).bind(feed.id, ...validRows.map((row) => row.post.uri)),
+      );
+    } else {
+      batchStmts.push(
+        env.DB.prepare("DELETE FROM feed_ranked_posts WHERE feed_id = ?").bind(feed.id),
+      );
+    }
 
     try {
       const results = await env.DB.batch(batchStmts);
       for (const r of results) await recordD1Meta(env, r.meta, 1);
     } catch {
-      // Pre-migration fallback without author_did / score_breakdown_json columns
-      const legacyBatch = [
-        env.DB.prepare("DELETE FROM feed_ranked_posts WHERE feed_id = ?").bind(feed.id),
-        ...validRows.map((row) =>
+      // Pre-migration fallback without author_did / score_breakdown_json columns.
+      // Keep legacy rows in sync while avoiding a full delete/reinsert when possible.
+      const legacyBatch: D1PreparedStatement[] = validRows.map((row) =>
+        env.DB.prepare(
+          `INSERT INTO feed_ranked_posts (feed_id, post_uri, rank, final_score, quality_score, computed_at)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(feed_id, post_uri) DO UPDATE SET
+             rank = excluded.rank,
+             final_score = excluded.final_score,
+             quality_score = excluded.quality_score,
+             computed_at = excluded.computed_at
+           WHERE feed_ranked_posts.rank IS NOT excluded.rank
+              OR feed_ranked_posts.final_score IS NOT excluded.final_score
+              OR feed_ranked_posts.quality_score IS NOT excluded.quality_score`,
+        ).bind(feed.id, row.post.uri, row.rank, row.finalScore, row.qualityScore, computedAt),
+      );
+      if (validRows.length > 0) {
+        const keepPlaceholders = validRows.map(() => "?").join(",");
+        legacyBatch.push(
           env.DB.prepare(
-            `INSERT INTO feed_ranked_posts (feed_id, post_uri, rank, final_score, quality_score, computed_at)
-             VALUES (?, ?, ?, ?, ?, ?)`,
-          ).bind(feed.id, row.post.uri, row.rank, row.finalScore, row.qualityScore, computedAt),
-        ),
-      ];
+            `DELETE FROM feed_ranked_posts
+             WHERE feed_id = ? AND post_uri NOT IN (${keepPlaceholders})`,
+          ).bind(feed.id, ...validRows.map((row) => row.post.uri)),
+        );
+      } else {
+        legacyBatch.push(
+          env.DB.prepare("DELETE FROM feed_ranked_posts WHERE feed_id = ?").bind(feed.id),
+        );
+      }
       await env.DB.batch(legacyBatch).catch(() => {});
     }
 
