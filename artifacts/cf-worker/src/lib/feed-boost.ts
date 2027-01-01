@@ -87,10 +87,25 @@ export async function runFeedBoost(env: Env): Promise<void> {
   const publishedFeeds = feeds.filter(f => f.publishedAt);
   if (publishedFeeds.length === 0) return;
 
+  // Fetch all published-feed boost settings in one query rather than one
+  // round trip per feed. Missing or malformed settings keep the disabled default.
+  const keys = publishedFeeds.map((feed) => boostSettingsKey(feed.id));
+  const settingsRows = await env.DB.prepare(
+    `SELECT key, value FROM cron_settings WHERE key IN (${keys.map(() => "?").join(",")})`,
+  ).bind(...keys).all<{ key: string; value: string }>();
+  const settingsByKey = new Map<string, FeedBoostSettings>();
+  for (const row of settingsRows.results ?? []) {
+    try {
+      settingsByKey.set(row.key, { ...DEFAULT_SETTINGS, ...JSON.parse(row.value) });
+    } catch {
+      settingsByKey.set(row.key, { ...DEFAULT_SETTINGS });
+    }
+  }
+
   let agent: AtpAgent | null = null;
 
   for (const feed of publishedFeeds) {
-    const settings = await getBoostSettings(env, feed.id);
+    const settings = settingsByKey.get(boostSettingsKey(feed.id)) ?? { ...DEFAULT_SETTINGS };
     if (!settings.enabled) continue;
     if (settings.dayOfWeek !== todayDow) continue;
     if (settings.hourUtc !== currentHour) continue;
