@@ -338,19 +338,17 @@ export async function runJetstreamIndexer(
   let cursorSafe = true;
   let indexed = 0;
   const now = new Date().toISOString();
-  const dirtyAuthorDids: string[] = [];
+  let indexedWritesComplete = false;
   let persistedChanges = false;
   const matchedPosts = [...matchedByUri.values()];
 
   if (matchedPosts.length > 0) {
     const allStmts: D1PreparedStatement[] = [];
-    const postAuthorByStatement = new Map<number, string>();
 
     for (const post of matchedPosts) {
       const postCreatedAt = post.createdAt ?? now;
       const tagsCsv = [...post.algoTags].join(",");
 
-      postAuthorByStatement.set(allStmts.length, post.author);
       allStmts.push(
         env.DB.prepare(
           `INSERT INTO indexed_posts
@@ -409,25 +407,26 @@ export async function runJetstreamIndexer(
           const changed = Number(meta?.changes ?? 0) > 0;
           if (changed) persistedChanges = true;
 
-          const author = postAuthorByStatement.get(i + j);
-          if (author && changed) {
-            dirtyAuthorDids.push(author);
-          }
         }
 
         // One telemetry upsert per D1 batch instead of one per statement.
         await recordD1Meta(env, { rows_read: rowsRead, rows_written: rowsWritten }, res.length);
       }
       indexed = matchedPosts.length;
+      indexedWritesComplete = true;
     } catch (err) {
       cursorSafe = false;
       console.error("[jetstream] Batch insert failed:", err);
     }
   }
 
-  if (dirtyAuthorDids.length > 0) {
+  // Mark all matched authors after the indexed-post batches complete. This is
+  // replay-safe: if this write fails, the cursor stays put and the next run retries
+  // author marking even though indexed_posts is already unchanged.
+  if (indexedWritesComplete && matchedPosts.length > 0) {
     try {
-      await batchMarkAuthorsDirty(env, dirtyAuthorDids);
+      const authors = [...new Set(matchedPosts.map((post) => post.author))];
+      await batchMarkAuthorsDirty(env, authors);
     } catch (err) {
       cursorSafe = false;
       console.error("[jetstream] Failed to mark authors dirty:", err);
