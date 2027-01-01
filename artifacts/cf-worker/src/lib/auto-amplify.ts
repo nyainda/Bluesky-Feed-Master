@@ -41,35 +41,25 @@ export async function setAutoAmplifySettings(env: Env, feedId: number, settings:
 }
 
 export async function runAutoAmplify(env: Env): Promise<void> {
-  const feeds = await env.DB.prepare(
-    "SELECT id, record_name FROM feeds WHERE is_active = 1",
-  ).all<{ id: number; record_name: string }>();
+  // Only feeds with an explicit setting can be enabled. Joining settings first
+  // avoids scanning every active feed when auto-amplify has never been configured.
+  const rows = await env.DB.prepare(
+    `SELECT f.id, f.record_name, c.value AS settings_json
+     FROM cron_settings c
+     JOIN feeds f ON c.key = 'auto_amplify_feed_' || f.id
+     WHERE f.is_active = 1`,
+  ).all<{ id: number; record_name: string; settings_json: string }>();
 
-  if (!feeds.results?.length) return;
-
-  // Load all per-feed settings in one indexed query instead of one query per feed.
-  const keys = feeds.results.map((feed) => settingsKey(feed.id));
-  const settingsRows = await env.DB.prepare(
-    `SELECT key, value FROM cron_settings WHERE key IN (${keys.map(() => "?").join(",")})`,
-  ).bind(...keys).all<{ key: string; value: string }>();
-
-  const settingsByKey = new Map<string, AutoAmplifySettings>();
-  for (const row of settingsRows.results ?? []) {
+  const enabledFeeds: Array<{ id: number; record_name: string; settings: AutoAmplifySettings }> = [];
+  for (const row of rows.results ?? []) {
     try {
-      settingsByKey.set(row.key, { ...DEFAULT_SETTINGS, ...JSON.parse(row.value) });
+      const settings = { ...DEFAULT_SETTINGS, ...JSON.parse(row.settings_json) };
+      if (settings.enabled) enabledFeeds.push({ id: row.id, record_name: row.record_name, settings });
     } catch {
-      settingsByKey.set(row.key, { ...DEFAULT_SETTINGS });
+      // Malformed settings retain the disabled default.
     }
   }
 
-  const enabledFeeds = feeds.results
-    .map((feed) => ({
-      feed,
-      settings: settingsByKey.get(settingsKey(feed.id)) ?? { ...DEFAULT_SETTINGS },
-    }))
-    .filter(({ settings }) => settings.enabled);
-
-  // No feature enabled: stop here without querying amplification_queue.
   if (enabledFeeds.length === 0) return;
 
   const today = new Date().toISOString().slice(0, 10);
@@ -84,7 +74,7 @@ export async function runAutoAmplify(env: Env): Promise<void> {
     .first<{ cnt: number }>();
   let queuedToday = todayRow?.cnt ?? 0;
 
-  for (const { feed, settings } of enabledFeeds) {
+  for (const { id, settings } of enabledFeeds) {
     const { minScore, maxPerDay, delayMinutes } = settings;
     if (queuedToday >= maxPerDay) continue;
 
@@ -101,7 +91,7 @@ export async function runAutoAmplify(env: Env): Promise<void> {
       ORDER BY frp.final_score DESC
       LIMIT 1
     `)
-      .bind(feed.id, minScore, startOfDay)
+      .bind(id, minScore, startOfDay)
       .first<{ post_uri: string; cid: string; text: string; final_score: number }>();
 
     if (!topPost) continue;
@@ -115,7 +105,7 @@ export async function runAutoAmplify(env: Env): Promise<void> {
 
     queuedToday++;
     console.log(
-      `[auto-amplify] Queued ${topPost.post_uri} for feed ${feed.id} (score=${topPost.final_score.toFixed(3)}) at ${amplifyAt}`,
+      `[auto-amplify] Queued ${topPost.post_uri} for feed ${id} (score=${topPost.final_score.toFixed(3)}) at ${amplifyAt}`,
     );
   }
 }
