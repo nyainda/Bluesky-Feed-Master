@@ -269,10 +269,25 @@ export async function runJetstreamIndexer(
     if (wordCount > 2 && hashtagCount / wordCount > 0.6) continue;
 
     const textLower = text.toLowerCase();
+
+    // Cheap text/author gate before extracting facets, embeds, languages and reply
+    // metadata. Domain-only rules remain candidates because their match depends
+    // on link facets/embed data that is only available after feature extraction.
+    const candidateRules = compiledRules.filter((rule) => {
+      if (rule.allowedAuthorsSet.has(event.did)) return true;
+      if (rule.config.includeDomains.length > 0) return true;
+      if (rule.includeKeywords.some((kw) => textLower.includes(kw) || textLower.includes(`#${kw}`))) {
+        return true;
+      }
+      return (rule.compiledRegexes ?? []).some((rx) => rx.test(textLower));
+    });
+
+    if (candidateRules.length === 0) continue;
+
     const features = extractPostFeatures(record);
     const matchingTags = new Set<string>();
 
-    for (const rule of compiledRules) {
+    for (const rule of candidateRules) {
       if (evaluateFeedMatch(textLower, textTrimLen, event.did, features, rule)) {
         matchingTags.add(rule.recordName);
       }
