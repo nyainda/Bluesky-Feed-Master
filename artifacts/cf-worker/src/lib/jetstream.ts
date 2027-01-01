@@ -318,6 +318,9 @@ export async function runJetstreamIndexer(
   }
 
   // ── Phase 5a: Batched writes to indexed_posts + post_tags (NO pre-SELECT) ──
+  // Do not advance the shared cursor if any downstream persistence step fails;
+  // replaying the same events is safe because writes/queues are idempotent.
+  let cursorSafe = true;
   let indexed = 0;
   const now = new Date().toISOString();
   const dirtyAuthorDids: string[] = [];
@@ -377,6 +380,7 @@ export async function runJetstreamIndexer(
       }
       indexed = matchedPosts.length;
     } catch (err) {
+      cursorSafe = false;
       console.error("[jetstream] Batch insert failed:", err);
     }
   }
@@ -390,32 +394,38 @@ export async function runJetstreamIndexer(
   if (newFollowerDids.length > 0) {
     try {
       await ensureFollowQueueTable(env);
-      const uniqueFollowers = [...new Set(newFollowerDids)].slice(0, 40);
-      const placeholders = uniqueFollowers.map(() => "?").join(",");
-      const existingRows = await env.DB.prepare(
-        `SELECT did FROM auto_follow_queue WHERE did IN (${placeholders})
-         UNION
-         SELECT did FROM auto_follow_log WHERE did IN (${placeholders})`,
-      )
-        .bind(...uniqueFollowers, ...uniqueFollowers)
-        .all<{ did: string }>();
+      const uniqueFollowers = [...new Set(newFollowerDids)];
+      // Keep each lookup below D1's bound-parameter ceiling, but process every
+      // follower rather than silently dropping everyone after the first 40.
+      for (let i = 0; i < uniqueFollowers.length; i += 40) {
+        const chunk = uniqueFollowers.slice(i, i + 40);
+        const placeholders = chunk.map(() => "?").join(",");
+        const existingRows = await env.DB.prepare(
+          `SELECT did FROM auto_follow_queue WHERE did IN (${placeholders})
+           UNION
+           SELECT did FROM auto_follow_log WHERE did IN (${placeholders})`,
+        )
+          .bind(...chunk, ...chunk)
+          .all<{ did: string }>();
 
-      const alreadyTracked = new Set((existingRows.results ?? []).map((r) => r.did));
-      const toQueue = uniqueFollowers.filter((d) => !alreadyTracked.has(d));
+        const alreadyTracked = new Set((existingRows.results ?? []).map((r) => r.did));
+        const toQueue = chunk.filter((d) => !alreadyTracked.has(d));
 
-      if (toQueue.length > 0) {
-        await env.DB.batch(
-          toQueue.map((did) =>
-            env.DB.prepare(
-              `INSERT INTO auto_follow_queue (did, handle, followers_count, market)
-               VALUES (?, '', 0, 'jetstream')
-               ON CONFLICT(did) DO NOTHING`,
-            ).bind(did),
-          ),
-        );
-        newFollowers = toQueue.length;
+        if (toQueue.length > 0) {
+          await env.DB.batch(
+            toQueue.map((did) =>
+              env.DB.prepare(
+                `INSERT INTO auto_follow_queue (did, handle, followers_count, market)
+                 VALUES (?, '', 0, 'jetstream')
+                 ON CONFLICT(did) DO NOTHING`,
+              ).bind(did),
+            ),
+          );
+          newFollowers += toQueue.length;
+        }
       }
     } catch (err) {
+      cursorSafe = false;
       console.error("[jetstream] Failed to queue followers:", err);
     }
   }
@@ -462,6 +472,7 @@ export async function runJetstreamIndexer(
         }
       }
     } catch (err) {
+      cursorSafe = false;
       console.error("[jetstream] Failed to queue post authors for follow:", err);
     }
   }
@@ -485,7 +496,7 @@ export async function runJetstreamIndexer(
     ).bind(new Date().toISOString()),
   ];
 
-  if (lastTimeUs !== null) {
+  if (lastTimeUs !== null && cursorSafe) {
     saveStmts.push(
       env.DB.prepare(
         "INSERT INTO cron_settings (key, value) VALUES ('jetstream_cursor', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')",
