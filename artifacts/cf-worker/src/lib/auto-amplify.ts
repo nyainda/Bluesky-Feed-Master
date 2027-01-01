@@ -47,21 +47,46 @@ export async function runAutoAmplify(env: Env): Promise<void> {
 
   if (!feeds.results?.length) return;
 
+  // Load all per-feed settings in one indexed query instead of one query per feed.
+  const keys = feeds.results.map((feed) => settingsKey(feed.id));
+  const settingsRows = await env.DB.prepare(
+    `SELECT key, value FROM cron_settings WHERE key IN (${keys.map(() => "?").join(",")})`,
+  ).bind(...keys).all<{ key: string; value: string }>();
+
+  const settingsByKey = new Map<string, AutoAmplifySettings>();
+  for (const row of settingsRows.results ?? []) {
+    try {
+      settingsByKey.set(row.key, { ...DEFAULT_SETTINGS, ...JSON.parse(row.value) });
+    } catch {
+      settingsByKey.set(row.key, { ...DEFAULT_SETTINGS });
+    }
+  }
+
+  const enabledFeeds = feeds.results
+    .map((feed) => ({
+      feed,
+      settings: settingsByKey.get(settingsKey(feed.id)) ?? { ...DEFAULT_SETTINGS },
+    }))
+    .filter(({ settings }) => settings.enabled);
+
+  // No feature enabled: stop here without querying amplification_queue.
+  if (enabledFeeds.length === 0) return;
+
   const today = new Date().toISOString().slice(0, 10);
   const startOfDay = `${today}T00:00:00.000Z`;
 
-  for (const feed of feeds.results) {
-    const settings = await getAutoAmplifySettings(env, feed.id);
-    if (!settings.enabled) continue;
+  // The daily cap is global to amplification_queue (same as the previous query).
+  // Read it once and increment locally as this invocation queues posts.
+  const todayRow = await env.DB.prepare(
+    "SELECT COUNT(*) AS cnt FROM amplification_queue WHERE created_at >= ? AND status IN ('pending', 'done')",
+  )
+    .bind(startOfDay)
+    .first<{ cnt: number }>();
+  let queuedToday = todayRow?.cnt ?? 0;
 
+  for (const { feed, settings } of enabledFeeds) {
     const { minScore, maxPerDay, delayMinutes } = settings;
-
-    const todayRow = await env.DB.prepare(
-      "SELECT COUNT(*) AS cnt FROM amplification_queue WHERE created_at >= ? AND status IN ('pending', 'done')",
-    )
-      .bind(startOfDay)
-      .first<{ cnt: number }>();
-    if ((todayRow?.cnt ?? 0) >= maxPerDay) continue;
+    if (queuedToday >= maxPerDay) continue;
 
     const topPost = await env.DB.prepare(`
       SELECT frp.post_uri, ip.cid, ip.text, frp.final_score
@@ -88,6 +113,7 @@ export async function runAutoAmplify(env: Env): Promise<void> {
       .bind(topPost.post_uri, topPost.cid, topPost.text.slice(0, 300), amplifyAt)
       .run();
 
+    queuedToday++;
     console.log(
       `[auto-amplify] Queued ${topPost.post_uri} for feed ${feed.id} (score=${topPost.final_score.toFixed(3)}) at ${amplifyAt}`,
     );
