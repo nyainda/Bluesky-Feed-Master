@@ -14,7 +14,7 @@ import {
   type FeedFilterConfig,
   type RankingMode,
 } from "./feed-rules";
-import { recordD1BatchMeta } from "./d1-metrics";
+import { recordD1BatchMeta, recordD1Meta } from "./d1-metrics";
 
 const MODE_WEIGHTS: Record<
   RankingMode,
