@@ -324,6 +324,7 @@ export async function runJetstreamIndexer(
   let indexed = 0;
   const now = new Date().toISOString();
   const dirtyAuthorDids: string[] = [];
+  let persistedChanges = false;
   const matchedPosts = [...matchedByUri.values()];
 
   if (matchedPosts.length > 0) {
@@ -390,8 +391,11 @@ export async function runJetstreamIndexer(
           rowsRead += Number(meta?.rows_read ?? 0);
           rowsWritten += Number(meta?.rows_written ?? 0);
 
+          const changed = Number(meta?.changes ?? 0) > 0;
+          if (changed) persistedChanges = true;
+
           const author = postAuthorByStatement.get(i + j);
-          if (author && Number(meta?.changes ?? 0) > 0) {
+          if (author && changed) {
             dirtyAuthorDids.push(author);
           }
         }
@@ -531,7 +535,7 @@ export async function runJetstreamIndexer(
   }
   await env.DB.batch(saveStmts).catch(() => {});
 
-  if (indexed > 0) {
+  if (persistedChanges) {
     await refreshFeedStatsCache(env).catch(() => {});
   }
 
