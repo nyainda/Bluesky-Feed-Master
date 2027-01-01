@@ -2,7 +2,7 @@ import { eq } from "drizzle-orm";
 import { createDb, feedsTable, keywordsTable } from "../db";
 import { batchMarkAuthorsDirty } from "./author-scoring";
 import { getAuthenticatedAgent } from "./bsky-session";
-import { recordD1Meta, refreshFeedStatsCache } from "./d1-metrics";
+import { recordD1BatchMeta, refreshFeedStatsCache } from "./d1-metrics";
 import {
   clampPostTimestamp,
   evaluateFeedMatch,
@@ -222,7 +222,7 @@ export async function runIndexer(
       try {
         for (let i = 0; i < writeStmts.length; i += CHUNK) {
           const results = await env.DB.batch(writeStmts.slice(i, i + CHUNK));
-          for (const r of results) await recordD1Meta(env, r.meta, 1);
+          await recordD1BatchMeta(env, results);
         }
         anyIndexed = true;
       } catch (err) {
