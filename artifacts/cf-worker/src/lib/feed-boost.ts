@@ -12,8 +12,6 @@
  */
 
 import { AtpAgent, RichText } from "@atproto/api";
-import { createDb, feedsTable } from "../db";
-import { eq } from "drizzle-orm";
 import { getAuthenticatedAgent } from "./bsky-session";
 import type { Env } from "../index";
 
@@ -78,20 +76,51 @@ export async function runFeedBoost(env: Env): Promise<void> {
   const todayDow = now.getUTCDay();
   const currentHour = now.getUTCHours();
 
-  const db = createDb(env.DB);
-  const feeds = await db
-    .select()
-    .from(feedsTable)
-    .where(eq(feedsTable.isActive, true));
+  // Only explicitly configured feeds can be enabled. This avoids loading every
+  // active/published feed when no feed-boost settings exist.
+  const rows = await env.DB.prepare(
+    `SELECT f.id, f.display_name, f.description, f.record_name, c.value AS settings_json
+     FROM cron_settings c
+     JOIN feeds f ON c.key = 'feed_boost_' || f.id
+     WHERE f.is_active = 1 AND f.published_at IS NOT NULL`,
+  ).all<{
+    id: number;
+    display_name: string;
+    description: string | null;
+    record_name: string;
+    settings_json: string;
+  }>();
 
-  const publishedFeeds = feeds.filter(f => f.publishedAt);
-  if (publishedFeeds.length === 0) return;
+  const eligibleFeeds: Array<{
+    id: number;
+    displayName: string;
+    description: string | null;
+    recordName: string;
+    settings: FeedBoostSettings;
+  }> = [];
+
+  for (const row of rows.results ?? []) {
+    try {
+      const settings = { ...DEFAULT_SETTINGS, ...JSON.parse(row.settings_json) };
+      if (!settings.enabled) continue;
+      eligibleFeeds.push({
+        id: row.id,
+        displayName: row.display_name,
+        description: row.description,
+        recordName: row.record_name,
+        settings,
+      });
+    } catch {
+      // Malformed settings retain the disabled default.
+    }
+  }
+
+  if (eligibleFeeds.length === 0) return;
 
   let agent: AtpAgent | null = null;
 
-  for (const feed of publishedFeeds) {
-    const settings = await getBoostSettings(env, feed.id);
-    if (!settings.enabled) continue;
+  for (const feed of eligibleFeeds) {
+    const { settings } = feed;
     if (settings.dayOfWeek !== todayDow) continue;
     if (settings.hourUtc !== currentHour) continue;
 

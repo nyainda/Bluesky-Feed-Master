@@ -213,27 +213,42 @@ export async function runScheduledUnfollow(env: Env, batchOverride?: number): Pr
   } catch {}
 
   let pendingRow: { cnt: number } | null = null;
+  let retryableFailed = 0;
   try {
-    pendingRow = await env.DB.prepare(
-      `SELECT COUNT(*) as cnt FROM ${TABLE} WHERE status = 'pending'`,
-    ).first<{ cnt: number }>();
+    const queueCounts = await env.DB.prepare(
+      `SELECT
+         SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending,
+         SUM(CASE WHEN status = 'failed'
+                   AND datetime(processed_at, '+15 minutes') < datetime('now')
+                  THEN 1 ELSE 0 END) AS retryable_failed
+       FROM ${TABLE}`,
+    ).first<{ pending: number | null; retryable_failed: number | null }>();
+    pendingRow = { cnt: Number(queueCounts?.pending ?? 0) };
+    retryableFailed = Number(queueCounts?.retryable_failed ?? 0);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     try { await saveSetting(env, "last_drain_skip_reason", `table-error: ${msg}`); } catch {}
     return { drained: false }; // Table not created yet — skip silently
   }
 
-  // Auto-retry failed items stuck in 'failed' state for > 15 minutes
-  try {
-    await env.DB.prepare(
-      `UPDATE ${TABLE} SET status = 'pending', processed_at = NULL, queued_at = datetime('now')
-       WHERE status = 'failed' AND datetime(processed_at, '+15 minutes') < datetime('now')`,
-    ).run();
-    // Re-read pending count after potential retry reset
-    pendingRow = await env.DB.prepare(
-      `SELECT COUNT(*) as cnt FROM ${TABLE} WHERE status = 'pending'`,
-    ).first<{ cnt: number }>();
-  } catch {}
+  // Avoid a no-op UPDATE and a second COUNT query when the queue is idle.
+  if (pendingRow.cnt === 0 && retryableFailed === 0) {
+    try { await saveSetting(env, "last_drain_skip_reason", "no-pending (cnt=0)"); } catch {}
+    return { drained: false }; // Nothing to do — caller can run other social jobs
+  }
+
+  // Auto-retry failed items stuck in 'failed' state for > 15 minutes.
+  if (retryableFailed > 0) {
+    try {
+      await env.DB.prepare(
+        `UPDATE ${TABLE} SET status = 'pending', processed_at = NULL, queued_at = datetime('now')
+         WHERE status = 'failed' AND datetime(processed_at, '+15 minutes') < datetime('now')`,
+      ).run();
+      pendingRow = await env.DB.prepare(
+        `SELECT COUNT(*) as cnt FROM ${TABLE} WHERE status = 'pending'`,
+      ).first<{ cnt: number }>();
+    } catch {}
+  }
 
   if (!pendingRow || pendingRow.cnt === 0) {
     try { await saveSetting(env, "last_drain_skip_reason", `no-pending (cnt=${pendingRow?.cnt ?? "null"})`); } catch {}

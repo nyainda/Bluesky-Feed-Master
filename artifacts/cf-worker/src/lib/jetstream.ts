@@ -269,10 +269,25 @@ export async function runJetstreamIndexer(
     if (wordCount > 2 && hashtagCount / wordCount > 0.6) continue;
 
     const textLower = text.toLowerCase();
+
+    // Cheap text/author gate before extracting facets, embeds, languages and reply
+    // metadata. Domain-only rules remain candidates because their match depends
+    // on link facets/embed data that is only available after feature extraction.
+    const candidateRules = compiledRules.filter((rule) => {
+      if (rule.allowedAuthorsSet.has(event.did)) return true;
+      if (rule.config.includeDomains.length > 0) return true;
+      if (rule.includeKeywords.some((kw) => textLower.includes(kw) || textLower.includes(`#${kw}`))) {
+        return true;
+      }
+      return (rule.compiledRegexes ?? []).some((rx) => rx.test(textLower));
+    });
+
+    if (candidateRules.length === 0) continue;
+
     const features = extractPostFeatures(record);
     const matchingTags = new Set<string>();
 
-    for (const rule of compiledRules) {
+    for (const rule of candidateRules) {
       if (evaluateFeedMatch(textLower, textTrimLen, event.did, features, rule)) {
         matchingTags.add(rule.recordName);
       }
@@ -318,16 +333,19 @@ export async function runJetstreamIndexer(
   }
 
   // ── Phase 5a: Batched writes to indexed_posts + post_tags (NO pre-SELECT) ──
+  // Do not advance the shared cursor if any downstream persistence step fails;
+  // replaying the same events is safe because writes/queues are idempotent.
+  let cursorSafe = true;
   let indexed = 0;
   const now = new Date().toISOString();
-  const dirtyAuthorDids: string[] = [];
+  let indexedWritesComplete = false;
+  let persistedChanges = false;
   const matchedPosts = [...matchedByUri.values()];
 
   if (matchedPosts.length > 0) {
     const allStmts: D1PreparedStatement[] = [];
 
     for (const post of matchedPosts) {
-      dirtyAuthorDids.push(post.author);
       const postCreatedAt = post.createdAt ?? now;
       const tagsCsv = [...post.algoTags].join(",");
 
@@ -341,7 +359,12 @@ export async function runJetstreamIndexer(
              langs = CASE WHEN langs = '' THEN excluded.langs ELSE langs END,
              has_media = MAX(has_media, excluded.has_media),
              has_alt_text = MAX(has_alt_text, excluded.has_alt_text),
-             link_domains = CASE WHEN link_domains = '' THEN excluded.link_domains ELSE link_domains END`,
+             link_domains = CASE WHEN link_domains = '' THEN excluded.link_domains ELSE link_domains END
+           WHERE
+             (langs = '' AND excluded.langs != '') OR
+             has_media < excluded.has_media OR
+             has_alt_text < excluded.has_alt_text OR
+             (link_domains = '' AND excluded.link_domains != '')`,
         ).bind(
           post.uri,
           post.cid,
@@ -373,16 +396,41 @@ export async function runJetstreamIndexer(
     try {
       for (let i = 0; i < allStmts.length; i += CHUNK) {
         const res = await env.DB.batch(allStmts.slice(i, i + CHUNK));
-        for (const r of res) await recordD1Meta(env, r.meta, 1);
+        let rowsRead = 0;
+        let rowsWritten = 0;
+
+        for (let j = 0; j < res.length; j++) {
+          const meta = res[j].meta;
+          rowsRead += Number(meta?.rows_read ?? 0);
+          rowsWritten += Number(meta?.rows_written ?? 0);
+
+          const changed = Number(meta?.changes ?? 0) > 0;
+          if (changed) persistedChanges = true;
+
+        }
+
+        // One telemetry upsert per D1 batch instead of one per statement.
+        await recordD1Meta(env, { rows_read: rowsRead, rows_written: rowsWritten }, res.length);
       }
       indexed = matchedPosts.length;
+      indexedWritesComplete = true;
     } catch (err) {
+      cursorSafe = false;
       console.error("[jetstream] Batch insert failed:", err);
     }
   }
 
-  if (dirtyAuthorDids.length > 0) {
-    await batchMarkAuthorsDirty(env, dirtyAuthorDids).catch(() => {});
+  // Mark all matched authors after the indexed-post batches complete. This is
+  // replay-safe: if this write fails, the cursor stays put and the next run retries
+  // author marking even though indexed_posts is already unchanged.
+  if (indexedWritesComplete && matchedPosts.length > 0) {
+    try {
+      const authors = [...new Set(matchedPosts.map((post) => post.author))];
+      await batchMarkAuthorsDirty(env, authors);
+    } catch (err) {
+      cursorSafe = false;
+      console.error("[jetstream] Failed to mark authors dirty:", err);
+    }
   }
 
   // ── Phase 5b: Queue new followers for follow-back ──────────────────────────
@@ -390,32 +438,38 @@ export async function runJetstreamIndexer(
   if (newFollowerDids.length > 0) {
     try {
       await ensureFollowQueueTable(env);
-      const uniqueFollowers = [...new Set(newFollowerDids)].slice(0, 40);
-      const placeholders = uniqueFollowers.map(() => "?").join(",");
-      const existingRows = await env.DB.prepare(
-        `SELECT did FROM auto_follow_queue WHERE did IN (${placeholders})
-         UNION
-         SELECT did FROM auto_follow_log WHERE did IN (${placeholders})`,
-      )
-        .bind(...uniqueFollowers, ...uniqueFollowers)
-        .all<{ did: string }>();
+      const uniqueFollowers = [...new Set(newFollowerDids)];
+      // Keep each lookup below D1's bound-parameter ceiling, but process every
+      // follower rather than silently dropping everyone after the first 40.
+      for (let i = 0; i < uniqueFollowers.length; i += 40) {
+        const chunk = uniqueFollowers.slice(i, i + 40);
+        const placeholders = chunk.map(() => "?").join(",");
+        const existingRows = await env.DB.prepare(
+          `SELECT did FROM auto_follow_queue WHERE did IN (${placeholders})
+           UNION
+           SELECT did FROM auto_follow_log WHERE did IN (${placeholders})`,
+        )
+          .bind(...chunk, ...chunk)
+          .all<{ did: string }>();
 
-      const alreadyTracked = new Set((existingRows.results ?? []).map((r) => r.did));
-      const toQueue = uniqueFollowers.filter((d) => !alreadyTracked.has(d));
+        const alreadyTracked = new Set((existingRows.results ?? []).map((r) => r.did));
+        const toQueue = chunk.filter((d) => !alreadyTracked.has(d));
 
-      if (toQueue.length > 0) {
-        await env.DB.batch(
-          toQueue.map((did) =>
-            env.DB.prepare(
-              `INSERT INTO auto_follow_queue (did, handle, followers_count, market)
-               VALUES (?, '', 0, 'jetstream')
-               ON CONFLICT(did) DO NOTHING`,
-            ).bind(did),
-          ),
-        );
-        newFollowers = toQueue.length;
+        if (toQueue.length > 0) {
+          await env.DB.batch(
+            toQueue.map((did) =>
+              env.DB.prepare(
+                `INSERT INTO auto_follow_queue (did, handle, followers_count, market)
+                 VALUES (?, '', 0, 'jetstream')
+                 ON CONFLICT(did) DO NOTHING`,
+              ).bind(did),
+            ),
+          );
+          newFollowers += toQueue.length;
+        }
       }
     } catch (err) {
+      cursorSafe = false;
       console.error("[jetstream] Failed to queue followers:", err);
     }
   }
@@ -462,6 +516,7 @@ export async function runJetstreamIndexer(
         }
       }
     } catch (err) {
+      cursorSafe = false;
       console.error("[jetstream] Failed to queue post authors for follow:", err);
     }
   }
@@ -485,7 +540,7 @@ export async function runJetstreamIndexer(
     ).bind(new Date().toISOString()),
   ];
 
-  if (lastTimeUs !== null) {
+  if (lastTimeUs !== null && cursorSafe) {
     saveStmts.push(
       env.DB.prepare(
         "INSERT INTO cron_settings (key, value) VALUES ('jetstream_cursor', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = datetime('now')",
@@ -494,7 +549,7 @@ export async function runJetstreamIndexer(
   }
   await env.DB.batch(saveStmts).catch(() => {});
 
-  if (indexed > 0) {
+  if (persistedChanges) {
     await refreshFeedStatsCache(env).catch(() => {});
   }
 

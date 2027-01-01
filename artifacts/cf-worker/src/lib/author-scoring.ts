@@ -30,7 +30,9 @@ export async function batchMarkAuthorsDirty(env: Env, dids: string[]): Promise<v
            ON CONFLICT(did) DO UPDATE SET
              needs_recalc = 1,
              next_recalc_at = ?,
-             updated_at = ?`,
+             updated_at = ?
+           WHERE authors.needs_recalc != 1
+              OR authors.next_recalc_at > excluded.next_recalc_at`,
         ).bind(did, nowIso, nowIso, nowIso, nowIso),
       ),
     );
