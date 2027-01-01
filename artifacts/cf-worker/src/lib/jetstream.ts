@@ -328,12 +328,13 @@ export async function runJetstreamIndexer(
 
   if (matchedPosts.length > 0) {
     const allStmts: D1PreparedStatement[] = [];
+    const postAuthorByStatement = new Map<number, string>();
 
     for (const post of matchedPosts) {
-      dirtyAuthorDids.push(post.author);
       const postCreatedAt = post.createdAt ?? now;
       const tagsCsv = [...post.algoTags].join(",");
 
+      postAuthorByStatement.set(allStmts.length, post.author);
       allStmts.push(
         env.DB.prepare(
           `INSERT INTO indexed_posts
@@ -344,7 +345,12 @@ export async function runJetstreamIndexer(
              langs = CASE WHEN langs = '' THEN excluded.langs ELSE langs END,
              has_media = MAX(has_media, excluded.has_media),
              has_alt_text = MAX(has_alt_text, excluded.has_alt_text),
-             link_domains = CASE WHEN link_domains = '' THEN excluded.link_domains ELSE link_domains END`,
+             link_domains = CASE WHEN link_domains = '' THEN excluded.link_domains ELSE link_domains END
+           WHERE
+             (langs = '' AND excluded.langs != '') OR
+             has_media < excluded.has_media OR
+             has_alt_text < excluded.has_alt_text OR
+             (link_domains = '' AND excluded.link_domains != '')`,
         ).bind(
           post.uri,
           post.cid,
@@ -376,7 +382,22 @@ export async function runJetstreamIndexer(
     try {
       for (let i = 0; i < allStmts.length; i += CHUNK) {
         const res = await env.DB.batch(allStmts.slice(i, i + CHUNK));
-        for (const r of res) await recordD1Meta(env, r.meta, 1);
+        let rowsRead = 0;
+        let rowsWritten = 0;
+
+        for (let j = 0; j < res.length; j++) {
+          const meta = res[j].meta;
+          rowsRead += Number(meta?.rows_read ?? 0);
+          rowsWritten += Number(meta?.rows_written ?? 0);
+
+          const author = postAuthorByStatement.get(i + j);
+          if (author && Number(meta?.changes ?? 0) > 0) {
+            dirtyAuthorDids.push(author);
+          }
+        }
+
+        // One telemetry upsert per D1 batch instead of one per statement.
+        await recordD1Meta(env, { rows_read: rowsRead, rows_written: rowsWritten }, res.length);
       }
       indexed = matchedPosts.length;
     } catch (err) {
