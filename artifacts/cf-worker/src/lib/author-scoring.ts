@@ -13,6 +13,10 @@ export async function markAuthorDirty(env: Env, did: string): Promise<void> {
 
 /**
  * Mark multiple authors dirty in chunked D1 batches (max 50 statements per batch).
+ *
+ * Debounce repeated notifications: once an author is already queued, another
+ * indexed post does not need another authors-row write. Scoring reads the
+ * latest indexed_posts aggregates when the queued author is processed.
  */
 export async function batchMarkAuthorsDirty(env: Env, dids: string[]): Promise<void> {
   if (dids.length === 0) return;
@@ -29,9 +33,10 @@ export async function batchMarkAuthorsDirty(env: Env, dids: string[]): Promise<v
            VALUES (?, 1, 0, ?, ?)
            ON CONFLICT(did) DO UPDATE SET
              needs_recalc = 1,
-             next_recalc_at = ?,
-             updated_at = ?`,
-        ).bind(did, nowIso, nowIso, nowIso, nowIso),
+             next_recalc_at = excluded.next_recalc_at,
+             updated_at = excluded.updated_at
+           WHERE authors.needs_recalc = 0`,
+        ).bind(did, nowIso, nowIso),
       ),
     );
   }
