@@ -40,6 +40,24 @@ export async function recordD1Meta(
     .catch(() => {});
 }
 
+/**
+ * Aggregate per-statement D1 metadata and write one budget telemetry row per batch.
+ * This preserves the query count while avoiding one extra D1 write for every statement.
+ */
+export async function recordD1BatchMeta(
+  env: Env,
+  results: Array<{ meta?: { rows_read?: number; rows_written?: number } }>,
+): Promise<void> {
+  if (results.length === 0) return;
+  let rowsRead = 0;
+  let rowsWritten = 0;
+  for (const result of results) {
+    rowsRead += Number(result.meta?.rows_read ?? 0);
+    rowsWritten += Number(result.meta?.rows_written ?? 0);
+  }
+  await recordD1Meta(env, { rows_read: rowsRead, rows_written: rowsWritten }, results.length);
+}
+
 export async function getD1BudgetHistory(env: Env, days = 14) {
   try {
     const res = await env.DB.prepare(
