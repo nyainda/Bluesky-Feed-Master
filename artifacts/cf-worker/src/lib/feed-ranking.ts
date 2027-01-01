@@ -14,7 +14,7 @@ import {
   type FeedFilterConfig,
   type RankingMode,
 } from "./feed-rules";
-import { recordD1Meta } from "./d1-metrics";
+import { recordD1BatchMeta } from "./d1-metrics";
 
 const MODE_WEIGHTS: Record<
   RankingMode,
@@ -409,7 +409,7 @@ export async function precomputeFeedRankings(
 
     try {
       const results = await env.DB.batch(batchStmts);
-      for (const r of results) await recordD1Meta(env, r.meta, 1);
+      await recordD1BatchMeta(env, results);
     } catch {
       // Pre-migration fallback without author_did / score_breakdown_json columns.
       // Keep legacy rows in sync while avoiding a full delete/reinsert when possible.
