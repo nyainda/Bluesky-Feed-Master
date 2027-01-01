@@ -25,16 +25,27 @@ export async function getAutoUnfollowSettings(env: Env): Promise<{
   scanInProgress: boolean;
   scanPagesDone: number;
 }> {
-  const [enabled, intervalDays, cap, lastRun, minFollowers, scanCursor, scanPagesDone] =
-    await Promise.all([
-      getSetting(env, "auto_unfollow_enabled", "0"),
-      getSetting(env, "auto_unfollow_interval_days", "7"),
-      getSetting(env, "auto_unfollow_cap", "0"),
-      getSetting(env, "auto_unfollow_last_run", ""),
-      getSetting(env, "auto_unfollow_min_followers_to_keep", "0"),
-      getSetting(env, "auto_unfollow_scan_cursor", ""),
-      getSetting(env, "auto_unfollow_scan_pages_done", "0"),
-    ]);
+  const keys = [
+    "auto_unfollow_enabled",
+    "auto_unfollow_interval_days",
+    "auto_unfollow_cap",
+    "auto_unfollow_last_run",
+    "auto_unfollow_min_followers_to_keep",
+    "auto_unfollow_scan_cursor",
+    "auto_unfollow_scan_pages_done",
+  ];
+  const rows = await env.DB.prepare(
+    `SELECT key, value FROM cron_settings WHERE key IN (${keys.map(() => "?").join(",")})`,
+  ).bind(...keys).all<{ key: string; value: string }>();
+  const values = new Map((rows.results ?? []).map((row) => [row.key, row.value]));
+  const enabled = values.get("auto_unfollow_enabled") ?? "0";
+  const intervalDays = values.get("auto_unfollow_interval_days") ?? "7";
+  const cap = values.get("auto_unfollow_cap") ?? "0";
+  const lastRun = values.get("auto_unfollow_last_run") ?? "";
+  const minFollowers = values.get("auto_unfollow_min_followers_to_keep") ?? "0";
+  const scanCursor = values.get("auto_unfollow_scan_cursor") ?? "";
+  const scanPagesDone = values.get("auto_unfollow_scan_pages_done") ?? "0";
+
   return {
     enabled: enabled === "1",
     intervalDays: Math.max(1, parseInt(intervalDays, 10) || 7),
