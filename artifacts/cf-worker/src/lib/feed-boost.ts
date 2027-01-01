@@ -12,8 +12,6 @@
  */
 
 import { AtpAgent, RichText } from "@atproto/api";
-import { createDb, feedsTable } from "../db";
-import { eq } from "drizzle-orm";
 import { getAuthenticatedAgent } from "./bsky-session";
 import type { Env } from "../index";
 
@@ -63,12 +61,12 @@ function buildBoostText(feed: { displayName: string; description?: string | null
   const url = `https://bsky.app/profile/${publisherIdentifier}/feed/${feed.recordName}`;
   if (template) {
     return template
-      .replace(/\{name\}/g, feed.displayName)
-      .replace(/\{url\}/g, url)
-      .replace(/\{description\}/g, feed.description ?? "");
+      .replace(/\\{name\\}/g, feed.displayName)
+      .replace(/\\{url\\}/g, url)
+      .replace(/\\{description\\}/g, feed.description ?? "");
   }
   const descPart = feed.description ? ` — ${feed.description}` : "";
-  return `📡 Check out my custom Bluesky feed: "${feed.displayName}"${descPart}\n\n${url}`;
+  return `📡 Check out my custom Bluesky feed: "${feed.displayName}"${descPart}\\n\\n${url}`;
 }
 
 export async function runFeedBoost(env: Env): Promise<void> {
@@ -78,35 +76,51 @@ export async function runFeedBoost(env: Env): Promise<void> {
   const todayDow = now.getUTCDay();
   const currentHour = now.getUTCHours();
 
-  const db = createDb(env.DB);
-  const feeds = await db
-    .select()
-    .from(feedsTable)
-    .where(eq(feedsTable.isActive, true));
+  // Only explicitly configured feeds can be enabled. This avoids loading every
+  // active/published feed when no feed-boost settings exist.
+  const rows = await env.DB.prepare(
+    `SELECT f.id, f.display_name, f.description, f.record_name, c.value AS settings_json
+     FROM cron_settings c
+     JOIN feeds f ON c.key = 'feed_boost_' || f.id
+     WHERE f.is_active = 1 AND f.published_at IS NOT NULL`,
+  ).all<{
+    id: number;
+    display_name: string;
+    description: string | null;
+    record_name: string;
+    settings_json: string;
+  }>();
 
-  const publishedFeeds = feeds.filter(f => f.publishedAt);
-  if (publishedFeeds.length === 0) return;
+  const eligibleFeeds: Array<{
+    id: number;
+    displayName: string;
+    description: string | null;
+    recordName: string;
+    settings: FeedBoostSettings;
+  }> = [];
 
-  // Fetch all published-feed boost settings in one query rather than one
-  // round trip per feed. Missing or malformed settings keep the disabled default.
-  const keys = publishedFeeds.map((feed) => boostSettingsKey(feed.id));
-  const settingsRows = await env.DB.prepare(
-    `SELECT key, value FROM cron_settings WHERE key IN (${keys.map(() => "?").join(",")})`,
-  ).bind(...keys).all<{ key: string; value: string }>();
-  const settingsByKey = new Map<string, FeedBoostSettings>();
-  for (const row of settingsRows.results ?? []) {
+  for (const row of rows.results ?? []) {
     try {
-      settingsByKey.set(row.key, { ...DEFAULT_SETTINGS, ...JSON.parse(row.value) });
+      const settings = { ...DEFAULT_SETTINGS, ...JSON.parse(row.settings_json) };
+      if (!settings.enabled) continue;
+      eligibleFeeds.push({
+        id: row.id,
+        displayName: row.display_name,
+        description: row.description,
+        recordName: row.record_name,
+        settings,
+      });
     } catch {
-      settingsByKey.set(row.key, { ...DEFAULT_SETTINGS });
+      // Malformed settings retain the disabled default.
     }
   }
 
+  if (eligibleFeeds.length === 0) return;
+
   let agent: AtpAgent | null = null;
 
-  for (const feed of publishedFeeds) {
-    const settings = settingsByKey.get(boostSettingsKey(feed.id)) ?? { ...DEFAULT_SETTINGS };
-    if (!settings.enabled) continue;
+  for (const feed of eligibleFeeds) {
+    const { settings } = feed;
     if (settings.dayOfWeek !== todayDow) continue;
     if (settings.hourUtc !== currentHour) continue;
 
